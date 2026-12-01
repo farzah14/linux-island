@@ -5,6 +5,9 @@ add_test(NAME time-page-layout COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}
 add_test(NAME double-render-guard COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/test_double_render_guard.py)
 add_test(NAME session-service COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/test_session_service.py)
 add_test(NAME m0-scaffold COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/test_m0_scaffold.py)
+# The quota probe is one Python file; fake HTTP/keyring adapters keep it offline.
+add_test(NAME ai-quota-probe
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/unit/test_ai_quota_probe.py)
 
 # Developer workflow tooling (no live shell required).
 add_test(NAME dev-session
@@ -143,4 +146,15 @@ if(NODE_EXECUTABLE)
         COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/extension/notification-adapter.test.js)
     add_test(NAME extension-display-mode
         COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/extension/display-mode.test.js)
+endif()
+
+# The quota collector resolves its Python helper through Gio.File, which only
+# exists under GJS; the Node suite cannot cover that path.
+find_program(GJS_EXECUTABLE gjs)
+if(GJS_EXECUTABLE)
+    add_test(NAME extension-ai-quota-gjs
+        COMMAND ${GJS_EXECUTABLE} -m ${CMAKE_SOURCE_DIR}/tests/extension/ai-quota.gjs.js)
+    set_tests_properties(extension-ai-quota-gjs PROPERTIES TIMEOUT 10)
+else()
+    message(STATUS "gjs not found: skipping extension-ai-quota-gjs (helper discovery coverage unavailable)")
 endif()

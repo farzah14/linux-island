@@ -54,6 +54,10 @@ export class Capsule {
         this._circleArtGeneration = 0;
         this._currentState = 'COMPACT';
         this._animationEnabled = true;
+        // One geometry transition at a time. Every new transition or cancel
+        // bumps the generation so a stale onComplete cannot overwrite the
+        // newest state (rapid hover/pointer changes).
+        this._transitionGeneration = 0;
         this._connected = true;
         this._hoverPreviewEnabled = true;
         this._lastMedia = null;
@@ -77,6 +81,13 @@ export class Capsule {
         this._themePreference = 'system';
         this._systemSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._themeSettingsId = this._systemSettings.connect('changed::color-scheme', () => this._applyTheme());
+        // GNOME's own reduced-motion switch can flip while a tween is running;
+        // finish immediately instead of leaving a half-morphed capsule.
+        this._stSettings = St.Settings.get();
+        this._stAnimationsId = this._stSettings?.connect?.('notify::enable-animations', () => {
+            if (!this._stSettings?.enable_animations)
+                this._settleMotion();
+        }) ?? null;
         this._applyTheme();
         // A modal grab defaults to Shell.ActionMode.NONE, which filters out every
         // global keybinding while the island is open: Print would not open the
@@ -118,7 +129,9 @@ export class Capsule {
         this._circleArtIcon = new St.Icon({
             icon_name: 'audio-x-generic-symbolic',
             fallback_icon_name: 'audio-x-generic-symbolic',
-            icon_size: 28,
+            icon_size: 20,
+            x_expand: true,
+            y_expand: true,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -126,9 +139,10 @@ export class Capsule {
         this._circleArtBox.visible = false;
 
         this._label = new St.Label({
-            text: 'Island',
+            text: '',
             style_class: 'linux-island__label',
             y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
         });
 
         this._compactRow.add_child(this._icon);
@@ -279,6 +293,43 @@ export class Capsule {
         this._scheduleIdleTimer();
     }
 
+    _motionEnabled() {
+        return Boolean(this._animationEnabled) &&
+            this._stSettings?.enable_animations !== false;
+    }
+
+    _motionDuration(kind) {
+        // design-system/tokens/tokens.json metrics.motionMs
+        // A slower settling motion makes collapse and idle morphing less abrupt.
+        if (kind === 'settle') return 450;
+        return kind === 'emphasis' ? 300 : 220;
+    }
+
+    /**
+     * Size the capsule is actually showing right now. Clutter leaves an
+     * explicit width of -1 after natural layout, so measuring is required to
+     * start a tween from the visible box instead of snapping to the target.
+     */
+    _displayedSize() {
+        let width = this._widget?.width ?? -1;
+        let height = this._widget?.height ?? -1;
+        if (width <= 0) {
+            const [, natW] = this._widget?.get_preferred_width(-1) ?? [0, 0];
+            width = natW > 0 ? natW : 124;
+        }
+        if (height <= 0) {
+            const [, natH] = this._widget?.get_preferred_height(width) ?? [0, 0];
+            height = natH > 0 ? natH : 32;
+        }
+        return {width, height};
+    }
+
+    /** Cancel geometry tweens and orphan their callbacks. */
+    _cancelGeometryTransition() {
+        this._transitionGeneration++;
+        this._widget?.remove_all_transitions();
+    }
+
     _isCircleMode() {
         return (this._isIdleCircle || (this._capsuleSize === 'circle' && !this._isPillExpanded)) &&
             this._currentState === 'COMPACT';
@@ -289,7 +340,8 @@ export class Capsule {
         // An active timer keeps the pill in place so the countdown stays visible.
         if (isTimerActive(this._timer))
             return;
-        if (this._capsuleSize === 'circle' || this._currentState !== 'COMPACT' || this._idleTimeoutMs <= 0)
+        if (this._capsuleSize === 'circle' || this._currentState !== 'COMPACT' ||
+            this._idleTimeoutMs <= 0 || this._widget?.hover)
             return;
         this._idleTimer = this._scheduler.setTimeout(() => {
             this._idleTimer = null;
@@ -305,8 +357,9 @@ export class Capsule {
     }
 
     _animateCircleToPill() {
-        const fromWidth = this._widget.width;
-        const fromHeight = this._widget.height;
+        if (!this._widget) return;
+        const from = this._displayedSize();
+        const generation = ++this._transitionGeneration;
         this._widget.remove_all_transitions();
         this._cancelCircleFades();
         this._widget.remove_style_class_name('linux-island__capsule--circle');
@@ -318,39 +371,51 @@ export class Capsule {
         // Remove the thumbnail from layout before measuring the pill. Keeping
         // both artwork and the music icon visible inflated the tween target.
         this._circleArtBox.visible = false;
-        const labelWasVisible = this._label.visible;
-        const barsWereVisible = this._beatBars.actor.visible;
-        this._label.visible = true;
-        this._icon.visible = true;
-        this._setCompactIcon(isPlaying ? 'media' : 'island');
-        this._beatBars.actor.visible = isPlaying;
         this._applySize();
+        this._renderCompactContent();
+        this._syncLabelVisibility();
+        this._setCompactIcon(isPlaying ? 'media' : 'island');
+        if (this._beatBars?.actor) {
+            this._beatBars.actor.visible = Boolean(isPlaying && this._connected &&
+                !isTimerActive(this._timer));
+        }
         const [, width] = this._widget.get_preferred_width(-1);
         const [, height] = this._widget.get_preferred_height(width);
+
         const finish = () => {
+            if (generation !== this._transitionGeneration) return;
             this._circleResizing = false;
             this._applySize();
             this._relayout();
         };
-        if (this._animationEnabled && St.Settings.get().enable_animations) {
-            this._widget.width = fromWidth > 0 ? fromWidth : 36;
-            this._widget.height = fromHeight > 0 ? fromHeight : 36;
-            this._relayout();
-            for (const actor of [this._label, this._beatBars.actor]) {
-                if (!actor.visible) continue;
-                // Preserve the current opacity on a mid-flight reversal.
-                if (actor === this._label ? !labelWasVisible : !barsWereVisible)
-                    actor.opacity = 0;
-                actor.ease({opacity: 255, duration: 220,
-                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
-            }
-            this._widget.ease({width, height, duration: 300,
-                mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC, onComplete: finish});
-        } else {
+
+        if (!this._motionEnabled()) {
             this._label.opacity = 255;
-            this._beatBars.actor.opacity = 255;
+            if (this._beatBars?.actor) this._beatBars.actor.opacity = 255;
             finish();
+            return;
         }
+
+        this._widget.width = from.width;
+        this._widget.height = from.height;
+        this._relayout();
+        // Fade the revealed content from whatever opacity is on screen, so a
+        // reversal mid-fade continues instead of restarting at full opacity.
+        for (const actor of [this._label, this._beatBars?.actor]) {
+            if (!actor?.visible) continue;
+            actor.ease({
+                opacity: 255,
+                duration: this._motionDuration('standard'),
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+            });
+        }
+        this._widget.ease({
+            width,
+            height,
+            duration: this._motionDuration('emphasis'),
+            mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
+            onComplete: finish,
+        });
     }
 
     _cancelCircleFades() {
@@ -359,79 +424,38 @@ export class Capsule {
     }
 
     _animatePillToCircle() {
+        if (!this._widget) return;
         if (this._currentState !== 'COMPACT' && this._currentState !== 'PREVIEW')
             return;
         if (this._isIdleCircle && !this._isPillExpanded) return;
-        const fromWidth = this._widget.width;
-        const fromHeight = this._widget.height;
+        const from = this._displayedSize();
+        const generation = ++this._transitionGeneration;
         this._widget.remove_all_transitions();
         this._cancelCircleFades();
         this._circleResizing = true;
         this._isIdleCircle = true;
         this._isPillExpanded = false;
-        this._widget.remove_style_class_name('linux-island__capsule--circle');
-        this._widget.style = 'padding: 0;';
+
         const targetWidth = 36;
-        const isPlaying = Boolean(this._lastMedia?.playbackStatus === 'Playing' && this._connected);
+        const targetHeight = 36;
 
-        if (this._animationEnabled && St.Settings.get().enable_animations && this._widget) {
-            if (this._label) {
-                this._label.ease({
-                    opacity: 0,
-                    duration: 140,
-                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                    onComplete: () => {
-                        if (this._isCircleMode() && this._label) this._label.visible = false;
-                    },
-                });
-            }
-            if (this._beatBars?.actor) {
-                this._beatBars.actor.ease({
-                    opacity: 0,
-                    duration: 140,
-                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                    onComplete: () => {
-                        if (this._isCircleMode() && this._beatBars?.actor) this._beatBars.actor.visible = false;
-                    },
-                });
-            }
+        const hideCompactContent = () => {
+            if (generation !== this._transitionGeneration) return;
+            if (!this._isCircleMode()) return;
+            if (this._label) this._label.visible = false;
+            if (this._beatBars?.actor) this._beatBars.actor.visible = false;
+        };
+        const finish = () => {
+            if (generation !== this._transitionGeneration) return;
+            this._circleResizing = false;
+            this._widget.add_style_class_name('linux-island__capsule--circle');
+            this._applySize();
+            this._relayout();
+        };
 
-            if (isPlaying) {
-                if (this._icon) this._icon.visible = false;
-                if (this._circleArtBox) {
-                    this._circleArtBox.visible = true;
-                    this._circleArtBox.opacity = 0;
-                    this._circleArtBox.ease({
-                        opacity: 255,
-                        duration: 200,
-                        mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                    });
-                }
-                this._updateCircleArtwork(this._lastMedia);
-            } else {
-                if (this._circleArtBox) this._circleArtBox.visible = false;
-                if (this._icon) {
-                    this._icon.visible = true;
-                    this._icon.opacity = 255;
-                    this._setCompactIcon('island');
-                }
-            }
-
-            this._widget.width = fromWidth > 0 ? fromWidth : targetWidth;
-            this._widget.height = fromHeight > 0 ? fromHeight : 36;
-            this._widget.ease({
-                width: targetWidth,
-                height: 36,
-                duration: 300,
-                mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
-                onComplete: () => {
-                    this._circleResizing = false;
-                    this._widget?.add_style_class_name('linux-island__capsule--circle');
-                    this._applySize();
-                    this._relayout();
-                },
-            });
-        } else {
+        if (!this._motionEnabled()) {
+            hideCompactContent();
+            this._syncCircleContent(false);
             if (this._label) {
                 this._label.visible = false;
                 this._label.opacity = 0;
@@ -440,30 +464,75 @@ export class Capsule {
                 this._beatBars.actor.visible = false;
                 this._beatBars.actor.opacity = 0;
             }
-            if (isPlaying) {
-                if (this._icon) this._icon.visible = false;
-                if (this._circleArtBox) {
-                    this._circleArtBox.visible = true;
+            finish();
+            return;
+        }
+
+        this._widget.style = 'padding: 0;';
+        this._widget.width = from.width;
+        this._widget.height = from.height;
+        this._relayout();
+
+        if (this._label?.visible) {
+            this._label.ease({
+                opacity: 0,
+                duration: this._motionDuration('standard'),
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                onComplete: hideCompactContent,
+            });
+        }
+        if (this._beatBars?.actor?.visible) {
+            this._beatBars.actor.ease({
+                opacity: 0,
+                duration: this._motionDuration('standard'),
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                onComplete: hideCompactContent,
+            });
+        }
+        this._syncCircleContent(true);
+
+        this._widget.ease({
+            width: targetWidth,
+            height: targetHeight,
+            duration: this._motionDuration('settle'),
+            mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
+            onComplete: finish,
+        });
+    }
+
+    _syncCircleContent(animate = false) {
+        if (!this._isCircleMode()) return;
+        const isPlaying = Boolean(this._lastMedia?.playbackStatus === 'Playing' && this._connected);
+        if (isPlaying) {
+            if (this._icon) this._icon.visible = false;
+            if (this._circleArtBox) {
+                const wasHidden = !this._circleArtBox.visible;
+                this._circleArtBox.visible = true;
+                if (animate && this._motionEnabled()) {
+                    if (wasHidden) this._circleArtBox.opacity = 0;
+                    this._circleArtBox.ease({
+                        opacity: 255,
+                        duration: this._motionDuration('standard'),
+                        mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                    });
+                } else {
                     this._circleArtBox.opacity = 255;
                 }
-                this._updateCircleArtwork(this._lastMedia);
-            } else {
-                if (this._circleArtBox) this._circleArtBox.visible = false;
-                if (this._icon) {
-                    this._icon.visible = true;
-                    this._icon.opacity = 255;
-                    this._setCompactIcon('island');
-                }
             }
-            this._circleResizing = false;
-            this._widget?.add_style_class_name('linux-island__capsule--circle');
-            this._applySize();
-            this._relayout();
+            this._updateCircleArtwork(this._lastMedia);
+        } else {
+            if (this._circleArtBox) this._circleArtBox.visible = false;
+            if (this._icon) {
+                this._icon.visible = true;
+                this._icon.opacity = 255;
+                this._setCompactIcon('island');
+            }
         }
+        this._syncWhatsAppVisibility();
     }
 
     _enterIdleCircle() {
-        if (this._currentState !== 'COMPACT' || this._isCircleMode())
+        if (this._currentState !== 'COMPACT' || this._isCircleMode() || this._widget?.hover)
             return;
         this._animatePillToCircle();
     }
@@ -477,10 +546,7 @@ export class Capsule {
         this._cancelCircleFades();
         this._widget?.remove_style_class_name('linux-island__capsule--circle');
         if (this._circleArtBox) this._circleArtBox.visible = false;
-        if (this._label) {
-            this._label.visible = true;
-            this._label.opacity = 255;
-        }
+        if (this._label) this._label.opacity = 255;
         if (this._icon) {
             this._icon.visible = true;
             this._icon.opacity = 255;
@@ -506,7 +572,12 @@ export class Capsule {
         const generation = ++this._circleArtGeneration;
         this._circleArtCancellable?.cancel();
         this._circleArtCancellable = null;
-        this._circleArtIcon.gicon = null;
+        const fallbackGIcon = typeof getLocalUiGIcon === 'function' ? getLocalUiGIcon('media-symbolic.svg') : null;
+        if (fallbackGIcon && typeof this._circleArtIcon.set_gicon === 'function') {
+            this._circleArtIcon.set_gicon(fallbackGIcon);
+        } else {
+            this._circleArtIcon.gicon = fallbackGIcon;
+        }
         this._circleArtIcon.icon_name = 'audio-x-generic-symbolic';
         this._circleArtIcon.visible = true;
         if (this._circleArtBox) {
@@ -520,7 +591,7 @@ export class Capsule {
                 // parent does not clip the pixels of a child St.Icon.
                 const localUri = icon.get_file?.()?.get_uri();
                 if (localUri && this._circleArtBox) {
-                    this._circleArtBox.style = `width: 32px; height: 32px; border-radius: 999px; background-size: cover; background-image: url(${JSON.stringify(localUri)});`;
+                    this._circleArtBox.style = `width: 32px; height: 32px; border-radius: 999px; background-size: cover; background-position: center; background-image: url(${JSON.stringify(localUri)});`;
                     this._circleArtIcon.visible = false;
                 }
             }
@@ -634,8 +705,6 @@ export class Capsule {
 
     applyState(state) {
         const previousState = this._currentState;
-        const fromWidth = this._widget?.width;
-        const fromHeight = this._widget?.height;
         const wasCircle = this._isCircleMode();
         this._currentState = state;
         if (!this._widget || state === previousState)
@@ -653,10 +722,15 @@ export class Capsule {
             }
         }
 
+        // Interrupt the in-flight geometry tween without snapping: the new
+        // transition starts from the allocation that is on screen. Content
+        // fades are cancelled separately and re-targeted below.
+        const from = this._displayedSize();
         this._widget.remove_all_transitions();
+        this._transitionGeneration++;
+        this._cancelCircleFades();
         for (const actor of [this._compactRow, this._mediaView?.actor]) {
             actor?.remove_all_transitions();
-            if (actor) actor.opacity = 255;
         }
         this._widget.opacity = 255;
         this._widget.scale_x = 1;
@@ -680,10 +754,7 @@ export class Capsule {
                 this._isIdleCircle = false;
                 this._isPillExpanded = false;
                 this._circleResizing = false;
-                if (this._label) {
-                    this._label.visible = true;
-                    this._label.opacity = 255;
-                }
+                if (this._label) this._label.opacity = 255;
                 this._widget?.remove_style_class_name('linux-island__capsule--circle');
                 if (this._circleArtBox) this._circleArtBox.visible = false;
             }
@@ -726,12 +797,12 @@ export class Capsule {
 
         const animateResize = state !== previousState && !hoverOnly &&
             !(state === 'COMPACT' && this._capsuleSize === 'circle') &&
-            this._animationEnabled && St.Settings.get().enable_animations;
+            this._motionEnabled();
         if (state === 'COMPACT' && this._capsuleSize === 'circle' && previousState !== 'COMPACT') {
             this._animatePillToCircle();
         } else if ((state === 'PREVIEW' && wasCircle) || (hoverOnly && this._circleResizing)) {
-            this._widget.width = fromWidth;
-            this._widget.height = fromHeight;
+            this._widget.width = from.width;
+            this._widget.height = from.height;
             this._animateCircleToPill();
         } else if (!this._circleResizing) {
             this._applySize();
@@ -776,25 +847,27 @@ export class Capsule {
             // the currently displayed allocation, including interrupted tweens.
             const [, width] = this._widget.get_preferred_width(-1);
             const [, height] = this._widget.get_preferred_height(width);
-            this._widget.width = fromWidth > 0 ? fromWidth : width;
-            this._widget.height = fromHeight > 0 ? fromHeight : height;
+            const generation = ++this._transitionGeneration;
+            this._widget.width = from.width;
+            this._widget.height = from.height;
             this._relayout();
             const isExpanding = state === 'EXPANDED';
             const content = isExpanding ? this._mediaView?.actor : this._compactRow;
             if (content) {
-                content.opacity = 0;
+                // A mid-flight reversal keeps whatever opacity is visible.
                 content.ease({
                     opacity: 255,
-                    duration: isExpanding ? 220 : 180, // tokens.metrics.motionMs.standard
+                    duration: this._motionDuration('standard'),
                     mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
                 });
             }
             this._widget.ease({
                 width,
                 height,
-                duration: isExpanding ? 300 : 220, // tokens.metrics.motionMs.emphasis / standard
+                duration: this._motionDuration(isExpanding ? 'emphasis' : 'settle'),
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
                 onComplete: () => {
+                    if (generation !== this._transitionGeneration) return;
                     this._applySize();
                     this._relayout();
                 },
@@ -850,7 +923,7 @@ export class Capsule {
             }
             if (this._icon) {
                 this._icon.x_expand = true;
-                this._icon.icon_size = 18;
+                this._icon.icon_size = this._sizePreset.compactFont + 1;
                 this._icon.style = 'width: 32px; margin: 0; padding: 0;';
             }
             return;
@@ -860,7 +933,7 @@ export class Capsule {
         this._widget.width = -1;
         this._widget.height = -1;
         const compact = this._currentState === 'COMPACT' || this._currentState === 'PREVIEW';
-        this._widget.style = compact ? `padding: ${this._sizePreset.padding};` : '';
+        this._widget.style = compact ? `padding: ${this._sizePreset.padding}; min-width: 96px;` : '';
         if (this._compactRow) {
             this._compactRow.style = 'spacing: 8px;';
         }
@@ -951,17 +1024,6 @@ export class Capsule {
         this._beatBars.setAnimationEnabled(enabled);
         this._mediaView?.setAnimationEnabled(enabled);
         if (!this._animationEnabled && this._widget) {
-            this._widget.remove_all_transitions();
-            this._circleResizing = false;
-            this._cancelCircleFades();
-            this._label.opacity = 255;
-            this._beatBars.actor.opacity = 255;
-            if (this._isCircleMode()) {
-                this._widget.add_style_class_name('linux-island__capsule--circle');
-                this._label.visible = false;
-                this._beatBars.actor.visible = false;
-                this._circleArtBox.opacity = 255;
-            }
             this._widget.opacity = 255;
             this._widget.scale_x = 1;
             this._widget.scale_y = 1;
@@ -969,8 +1031,7 @@ export class Capsule {
                 actor?.remove_all_transitions();
                 if (actor) actor.opacity = 255;
             }
-            this._applySize();
-            this._relayout();
+            this._settleMotion();
         }
     }
 
@@ -994,39 +1055,68 @@ export class Capsule {
 
     _renderCompactContent() {
         if (!this._label || !this._icon || this._isCircleMode()) return;
-        if (!this._circleResizing) {
-            this._label.visible = true;
-            this._label.opacity = 255;
-        }
         const limit = this._sizePreset.limit;
         const truncate = text => {
             const characters = Array.from(text);
             return characters.length > limit ? characters.slice(0, limit - 1).join('') + '…' : text;
         };
 
+        let text = '';
         if (!this._connected) {
-            this._label.text = 'Core offline';
+            text = 'Core offline';
             this._setCompactIcon('island');
-            return;
-        }
-
-        if (isTimerActive(this._timer)) {
-            this._label.text = truncate(formatTimerCompact(this._timer));
+        } else if (isTimerActive(this._timer)) {
+            text = truncate(formatTimerCompact(this._timer));
             this._setCompactIcon('timer');
-            return;
+        } else {
+            const media = this._lastMedia;
+            if (media && media.title && media.title.trim().length > 0) {
+                const title = media.title.trim();
+                const artist = (media.artist && media.artist.trim().length > 0) ? ` • ${media.artist.trim()}` : '';
+                text = truncate(title + artist);
+                this._setCompactIcon(media.playbackStatus === 'Playing' ? 'media' : 'island');
+            } else {
+                // Idle shows only the emblem: no fallback word, no text gap.
+                this._setCompactIcon('island');
+            }
         }
 
-        const media = this._lastMedia;
-        if (media && media.title && media.title.trim().length > 0) {
-            const title = media.title.trim();
-            const artist = (media.artist && media.artist.trim().length > 0) ? ` • ${media.artist.trim()}` : '';
-            this._label.text = truncate(title + artist);
-            this._setCompactIcon(media.playbackStatus === 'Playing' ? 'media' : 'island');
-            return;
+        this._label.text = text;
+        if (!this._circleResizing) {
+            this._label.opacity = 255;
+            this._syncLabelVisibility();
         }
+    }
 
-        this._label.text = 'Island';
-        this._setCompactIcon('island');
+    _syncLabelVisibility() {
+        if (!this._label) return;
+        const hasText = Boolean(this._label.text && this._label.text.length > 0);
+        this._label.visible = hasText && !this._isCircleMode();
+    }
+
+    /**
+     * Jump to the settled visual state without animating. Used when motion is
+     * switched off mid-transition (user preference or GNOME reduced motion).
+     */
+    _settleMotion() {
+        if (!this._widget) return;
+        this._cancelGeometryTransition();
+        this._circleResizing = false;
+        this._cancelCircleFades();
+        if (this._label) this._label.opacity = 255;
+        if (this._beatBars?.actor) this._beatBars.actor.opacity = 255;
+        if (this._isCircleMode()) {
+            this._widget.add_style_class_name('linux-island__capsule--circle');
+            if (this._label) this._label.visible = false;
+            if (this._beatBars?.actor) this._beatBars.actor.visible = false;
+            this._syncCircleContent(false);
+        } else {
+            this._widget.remove_style_class_name('linux-island__capsule--circle');
+            this._renderCompactContent();
+            this._syncLabelVisibility();
+        }
+        this._applySize();
+        this._relayout();
     }
 
     setTimer(timer) {
@@ -1072,13 +1162,9 @@ export class Capsule {
         if (!connected) {
             // Keep `_timer` so a reconnect restores the timer branch.
             this._beatBars.setPlayback(false, false);
-            if (this._isCircleMode()) {
-                if (this._circleArtBox) this._circleArtBox.visible = false;
-                if (this._icon) {
-                    this._icon.visible = true;
-                    this._setCompactIcon('island');
-                }
-            }
+        }
+        if (this._isCircleMode()) {
+            this._syncCircleContent(false);
         }
     }
 
@@ -1104,17 +1190,7 @@ export class Capsule {
             this._renderCompactContent();
 
         if (this._isCircleMode()) {
-            if (media?.playbackStatus === 'Playing') {
-                if (this._icon) this._icon.visible = false;
-                if (this._circleArtBox) this._circleArtBox.visible = true;
-                this._updateCircleArtwork(media);
-            } else {
-                if (this._circleArtBox) this._circleArtBox.visible = false;
-                if (this._icon) {
-                    this._icon.visible = true;
-                    this._setCompactIcon('island');
-                }
-            }
+            this._syncCircleContent(false);
         } else if (this._currentState === 'COMPACT' && trackChanged) {
             this._scheduleIdleTimer();
         }
@@ -1131,10 +1207,17 @@ export class Capsule {
             GLib.source_remove(this._mediaOpenIdleId);
             this._mediaOpenIdleId = null;
         }
+        this._cancelGeometryTransition();
+        this._cancelCircleFades();
         this._circleArtCancellable?.cancel();
         this._circleArtCancellable = null;
         this._circleArtIcon = null;
         this._circleArtBox = null;
+        if (this._stAnimationsId !== null && this._stSettings?.disconnect) {
+            try { this._stSettings.disconnect(this._stAnimationsId); } catch (_) {}
+            this._stAnimationsId = null;
+        }
+        this._stSettings = null;
         this._systemSettings.disconnect(this._themeSettingsId);
         global.stage.disconnect(this._outsideEventId);
         this._grabHelper.ungrab();

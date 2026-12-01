@@ -32,6 +32,21 @@ Window {
         }
     }
 
+    // Fullscreen/hide settles running geometry transitions and hover timers.
+    onVisibleChanged: {
+        if (!visible) {
+            expandFocusTimer.stop();
+            hoverEnterTimer.stop();
+            hoverExitTimer.stop();
+        }
+    }
+
+    Component.onDestruction: {
+        expandFocusTimer.stop();
+        hoverEnterTimer.stop();
+        hoverExitTimer.stop();
+    }
+
     // Function to calculate target capsule width
     function getCompactFontSize() {
         if (islandClient.capsuleSize === "small" || islandClient.capsuleSize === "circle") return 12;
@@ -68,7 +83,8 @@ Window {
             var a = (islandClient.artist && islandClient.artist.trim().length > 0) ? (" • " + islandClient.artist.trim()) : "";
             return truncateCompact(t + a);
         }
-        return "Island";
+        // Idle shows the emblem only: no literal fallback word.
+        return "";
     }
 
     function getPillWidth() {
@@ -94,7 +110,7 @@ Window {
         if (carouselView && carouselView.currentIndex === 1)
             return systemPage.contentHeight + 52 + waExtra;
         if (carouselView && carouselView.currentIndex === 2)
-            return 128 + 52 + waExtra;
+            return aiQuotaPage.contentHeight + 52 + waExtra;
         if (carouselView && carouselView.currentIndex === 3)
             return timePage.contentHeight + 52 + waExtra;
         if (carouselView && carouselView.currentIndex === 4)
@@ -119,7 +135,9 @@ Window {
         property bool isIdleCircle: false
         property bool isPillExpanded: false
         property bool isCircle: !isExpanded && ((islandClient.capsuleSize === "circle" && !isPillExpanded) || isIdleCircle)
+        readonly property int settleDuration: IslandTheme.durationEmphasis * 1.5
         property bool isHovered: islandClient.uiState === "PREVIEW"
+        property string _lastMediaKey: ""
 
         Timer {
             id: idleCircleTimer
@@ -146,8 +164,20 @@ Window {
         Connections {
             target: islandClient
             function onMediaChanged() {
-                if (islandClient.uiState === "COMPACT" && islandClient.capsuleSize !== "circle") {
-                    idleCircleTimer.restart();
+                var key = [
+                    islandClient.playerId,
+                    islandClient.title,
+                    islandClient.artist,
+                    islandClient.albumArtUri,
+                    islandClient.playbackStatus
+                ].join("\x1f");
+                if (key !== islandContainer._lastMediaKey) {
+                    islandContainer._lastMediaKey = key;
+                    if (islandClient.uiState === "COMPACT"
+                            && islandClient.capsuleSize !== "circle"
+                            && !islandContainer.isIdleCircle) {
+                        idleCircleTimer.restart();
+                    }
                 }
             }
             function onUiStateChanged() {
@@ -196,17 +226,28 @@ Window {
             }
         }
 
+        // One geometry transition at a time: a new state retargets the same
+        // Behaviors, so interrupted collapses continue from the visible size
+        // instead of snapping. Hiding the surface disables them, which settles
+        // the final geometry immediately.
+        readonly property bool motionEnabled: islandClient.animationEnabled && windowRoot.visible
         Behavior on width {
-            enabled: islandClient.animationEnabled
-            NumberAnimation { duration: islandContainer.isExpanded ? 300 : 220; easing.type: Easing.OutCubic }
+            enabled: islandContainer.motionEnabled
+            NumberAnimation {
+                duration: islandContainer.isExpanded ? IslandTheme.durationEmphasis : islandContainer.settleDuration
+                easing.type: Easing.InOutCubic
+            }
         }
         Behavior on height {
-            enabled: islandClient.animationEnabled
-            NumberAnimation { duration: islandContainer.isExpanded ? 300 : 220; easing.type: Easing.OutCubic }
+            enabled: islandContainer.motionEnabled
+            NumberAnimation {
+                duration: islandContainer.isExpanded ? IslandTheme.durationEmphasis : islandContainer.settleDuration
+                easing.type: Easing.InOutCubic
+            }
         }
         Behavior on radius {
-            enabled: islandClient.animationEnabled
-            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            enabled: islandContainer.motionEnabled
+            NumberAnimation { duration: IslandTheme.durationStandard; easing.type: Easing.InOutCubic }
         }
         // Notify surface manager of input mask whenever allocation updates
         property bool _maskUpdatePending: false
@@ -239,17 +280,27 @@ Window {
         Item {
             id: compactRow
             anchors.fill: parent
+            // Matches capsule.js: the expanded card is hidden the moment the
+            // state leaves EXPANDED, then the compact content fades in while the
+            // box shrinks. Two text layouts never share the clip.
             opacity: islandContainer.isExpanded ? 0 : 1
-            visible: opacity > 0
+            visible: !islandContainer.isExpanded
             Behavior on opacity {
-                enabled: islandClient.animationEnabled
-                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                enabled: islandContainer.motionEnabled
+                NumberAnimation { duration: IslandTheme.durationStandard; easing.type: Easing.OutCubic }
             }
             RowLayout {
                 id: compactRowLayout
                 anchors.centerIn: parent
                 spacing: 8
-                visible: !islandContainer.isCircle
+                // The pill row fades out as the circle content fades in, so the
+                // shape change never shows two layouts at once.
+                opacity: islandContainer.isCircle ? 0 : 1
+                visible: opacity > 0
+                Behavior on opacity {
+                    enabled: islandContainer.motionEnabled
+                    NumberAnimation { duration: IslandTheme.durationFast; easing.type: Easing.OutCubic }
+                }
 
                 NavIcon {
                     size: windowRoot.getCompactFontSize() + 1
@@ -266,6 +317,8 @@ Window {
                     Layout.maximumWidth: 200
                     elide: Text.ElideRight
                     Layout.alignment: Qt.AlignVCenter
+                    // An empty label leaves no text gap in the compact row.
+                    visible: text.length > 0
                 }
 
                 BeatBars {
@@ -287,10 +340,15 @@ Window {
                 }
             }
 
-            // Circle thumbnail mode view (matches capsule.js:_circleArtBox)
+            // Circle mode shows album/video thumbnail when playing, or island emblem when idle.
             Item {
                 anchors.fill: parent
                 visible: islandContainer.isCircle
+                opacity: islandContainer.isCircle ? 1 : 0
+                Behavior on opacity {
+                    enabled: islandContainer.motionEnabled
+                    NumberAnimation { duration: IslandTheme.durationStandard; easing.type: Easing.OutCubic }
+                }
 
                 Rectangle {
                     id: circleArtBox
@@ -323,10 +381,14 @@ Window {
 
                 NavIcon {
                     anchors.centerIn: parent
-                    size: 18
+                    size: windowRoot.getCompactFontSize() + 1
                     source: "qrc:/linuxisland/ui/icons/ui/island-symbolic.svg"
                     color: IslandTheme.accentPrimary
                     visible: !(islandClient.isPlaying && islandClient.connected)
+                    Behavior on opacity {
+                        enabled: islandContainer.motionEnabled
+                        NumberAnimation { duration: IslandTheme.durationStandard; easing.type: Easing.OutCubic }
+                    }
                 }
 
                 Rectangle {
@@ -337,7 +399,7 @@ Window {
                     height: 6
                     radius: 3
                     color: IslandTheme.statusSuccess
-                    visible: notificationWatcher.whatsappActivity
+                    visible: notificationWatcher.whatsappActivity && !(islandClient.isPlaying && islandClient.connected)
                 }
             }
 
@@ -410,10 +472,11 @@ Window {
             anchors.bottomMargin: 11
             spacing: 6
             opacity: islandContainer.isExpanded ? 1 : 0
-            visible: opacity > 0
+            // Hidden immediately on collapse; only the fade-in is animated.
+            visible: islandContainer.isExpanded
             Behavior on opacity {
-                enabled: islandClient.animationEnabled
-                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                enabled: islandContainer.motionEnabled
+                NumberAnimation { duration: IslandTheme.durationStandard; easing.type: Easing.OutCubic }
             }
 
             // Minimalist Carousel Section Navigation (matches GNOME FeatureCarousel)
@@ -430,16 +493,16 @@ Window {
 
                     Repeater {
                         model: islandClient.orderedPages
-                        delegate: Rectangle {
+                        delegate: Item {
+                            id: tabRoot
                             required property var modelData
                             readonly property bool active: carouselView.currentIndex === modelData.swipeIndex
-                            implicitWidth: pillLbl.implicitWidth + 18
+                            implicitWidth: pillLbl.implicitWidth + 12
                             implicitHeight: 22
-                            radius: 999
-                            color: active
-                                ? (tabMouse.containsMouse ? IslandTheme.accentHover : IslandTheme.accentPrimary)
-                                : (tabMouse.containsMouse ? IslandTheme.surfaceHover : IslandTheme.surfaceRaised)
-                            border.width: 0
+                            activeFocusOnTab: true
+
+                            Keys.onReturnPressed: carouselView.currentIndex = modelData.swipeIndex
+                            Keys.onSpacePressed: carouselView.currentIndex = modelData.swipeIndex
 
                             Text {
                                 id: pillLbl
@@ -447,7 +510,20 @@ Window {
                                 text: windowRoot.shortNavLabel(modelData.id)
                                 font.pixelSize: 10
                                 font.weight: active ? Font.Bold : Font.Medium
-                                color: active ? IslandTheme.textOnAccent : (tabMouse.containsMouse ? IslandTheme.textPrimary : IslandTheme.textSecondary)
+                                color: active
+                                    ? (tabMouse.containsMouse ? IslandTheme.accentHover : IslandTheme.accentPrimary)
+                                    : (tabMouse.containsMouse ? IslandTheme.textPrimary : IslandTheme.textSecondary)
+                            }
+
+                            // Keyboard focus marker: 2px emerald underline.
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                width: pillLbl.implicitWidth
+                                height: 2
+                                radius: 1
+                                color: IslandTheme.accentPrimary
+                                visible: tabRoot.activeFocus
                             }
 
                             MouseArea {
@@ -455,7 +531,10 @@ Window {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: carouselView.currentIndex = modelData.swipeIndex
+                                onClicked: {
+                                    tabRoot.forceActiveFocus();
+                                    carouselView.currentIndex = modelData.swipeIndex;
+                                }
                             }
                         }
                     }
@@ -495,7 +574,7 @@ Window {
 
                 MusicPage { id: musicPage; capsuleSize: islandClient.capsuleSize }
                 SystemPage { id: systemPage; capsuleSize: islandClient.capsuleSize }
-                AiQuotaPage {}
+                AiQuotaPage { id: aiQuotaPage }
                 TimePage { id: timePage }
                 TodoPage { id: todoPage }
 

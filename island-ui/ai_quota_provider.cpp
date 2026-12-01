@@ -7,296 +7,22 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QHash>
+#include <QSet>
 #include <cmath>
 #include <algorithm>
 
-static const char *PROBE_SNIPPET = R"PY(
-import sqlite3, os, glob, json, urllib.request, urllib.parse, urllib.error, datetime
+// The helper is embedded as a resource so the installed UI never depends on a
+// repository path; it is the same file the GNOME extension runs.
+static const char *PROBE_RESOURCE = ":/linux-island/ai_quota_probe.py";
 
-raw = {'ompCache': [], 'deviceCodex': None, 'claudeLocal': {'installed': False}, 'errors': {}}
-
-# On dual-stack hosts getaddrinfo returns AAAA first and every Google/OpenAI
-# connect then stalls ~11s waiting for the broken IPv6 route before falling
-# back to IPv4. Prefer A records so the whole probe finishes in ~1s.
-import socket as _socket
-_orig_getaddrinfo = _socket.getaddrinfo
-def _prefer_ipv4(host, port, family=0, type=0, proto=0, flags=0):
-    try:
-        infos = _orig_getaddrinfo(host, port, _socket.AF_INET, type, proto, flags)
-        if infos:
-            return infos
-    except Exception:
-        pass
-    return _orig_getaddrinfo(host, port, family, type, proto, flags)
-_socket.getaddrinfo = _prefer_ipv4
-
-def iso_to_ms(iso_str):
-    if not iso_str or not isinstance(iso_str, str):
-        return None
-    try:
-        dt = datetime.datetime.fromisoformat(iso_str.replace('Z', '+00:00'))
-        return int(dt.timestamp() * 1000)
-    except Exception:
-        return None
-
-# 1. Live Google Antigravity API (Keyring + OMP Credentials) with OMP Cache fallback
-agy_live_entry = None
-agy_creds = []
-try:
-    import gi
-    gi.require_version('Secret', '1')
-    from gi.repository import Secret
-    s = Secret.Schema.new("org.freedesktop.Secret.Generic", Secret.SchemaFlags.NONE, {
-        "service": Secret.SchemaAttributeType.STRING,
-        "username": Secret.SchemaAttributeType.STRING,
-    })
-    sec_val = Secret.password_lookup_sync(s, {"service": "gemini", "username": "antigravity"}, None)
-    if sec_val:
-        sec_data = json.loads(sec_val)
-        tok_obj = sec_data.get("token", {})
-        if tok_obj.get("access_token"):
-            agy_creds.append({
-                "access": tok_obj.get("access_token"),
-                "refresh": tok_obj.get("refresh_token"),
-                "email": sec_data.get("id_token_email"),
-                "projectId": "aicode-consumers"
-            })
-except Exception:
-    pass
-
-db_path = os.path.expanduser('~/.omp/agent/agent.db')
-if os.path.exists(db_path):
-    try:
-        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
-        cur = conn.cursor()
-        cur.execute("SELECT data FROM auth_credentials WHERE provider='google-antigravity' AND disabled_cause IS NULL ORDER BY updated_at DESC LIMIT 1")
-        row = cur.fetchone()
-        if row and row[0]:
-            c_data = json.loads(row[0])
-            if c_data.get("access"):
-                agy_creds.append({
-                    "access": c_data.get("access"),
-                    "refresh": c_data.get("refresh"),
-                    "email": c_data.get("email"),
-                    "projectId": c_data.get("projectId") or "aicode-consumers"
-                })
-        conn.close()
-    except Exception:
-        pass
-
-ua = 'antigravity/hub/2.26.0 (aidev_client; os_type=linux; arch=amd64; cl=1005016104)'
-agy_err = None
-for cred in agy_creds:
-    acc_tok = cred['access']
-    for attempt in range(2):
-        try:
-            req = urllib.request.Request(
-                'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
-                data=json.dumps({'project': cred['projectId']}).encode('utf-8'),
-                headers={
-                    'Authorization': f'Bearer {acc_tok}',
-                    'Content-Type': 'application/json',
-                    'User-Agent': ua
-                },
-                method='POST'
-            )
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
-                if resp.status == 200:
-                    qsum = json.loads(resp.read().decode())
-                    limits = []
-                    for g in qsum.get('groups', []):
-                        for b in g.get('buckets', []):
-                            if b.get('disabled') is True:
-                                continue
-                            bid = str(b.get('bucketId') or '')
-                            win_raw = str(b.get('window') or '').lower()
-                            dname = str(b.get('displayName') or '')
-                            rf = b.get('remainingFraction')
-                            if rf is None:
-                                continue
-                            rf = max(0.0, min(1.0, float(rf)))
-                            dur_ms = 18000000 if ('5h' in win_raw or '5h' in bid) else 604800000
-                            win_id = '5h' if dur_ms == 18000000 else 'weekly'
-                            win_lbl = '5 Hour' if dur_ms == 18000000 else 'Weekly'
-                            reset_ms = iso_to_ms(b.get('resetTime'))
-                            if bid.startswith('3p-') or 'claude' in dname.lower() or 'gpt' in dname.lower():
-                                providers_sub = [('anthropic', 'Claude & GPT (shared)'), ('openai', 'Claude & GPT (shared)')]
-                            elif 'argon' in bid.lower():
-                                providers_sub = [('google', 'Gemini (Argon)')]
-                            else:
-                                providers_sub = [('google', 'Gemini')]
-                            for p_sub, lbl in providers_sub:
-                                limits.append({
-                                    'id': f'google-antigravity:{p_sub}:default:{bid}',
-                                    'label': lbl,
-                                    'window': {
-                                        'id': win_id,
-                                        'label': win_lbl,
-                                        'durationMs': dur_ms,
-                                        'resetsAt': reset_ms
-                                    },
-                                    'amount': {
-                                        'unit': 'percent',
-                                        'remainingFraction': rf,
-                                        'usedFraction': 1.0 - rf,
-                                        'remaining': rf * 100.0,
-                                        'used': (1.0 - rf) * 100.0,
-                                        'limit': 100
-                                    },
-                                    'status': 'ok'
-                                })
-                    if limits:
-                        agy_live_entry = {
-                            'value': {
-                                'provider': 'google-antigravity',
-                                'limits': limits,
-                                'metadata': {'email': cred.get('email')} if cred.get('email') else {}
-                            }
-                        }
-                        break
-        except urllib.error.HTTPError as he:
-            if he.code == 401 and attempt == 0 and cred.get('refresh'):
-                try:
-                    _cid = os.environ.get('GOOGLE_CLIENT_ID')
-                    _csec = os.environ.get('GOOGLE_CLIENT_SECRET')
-                    cfg_path = os.path.expanduser('~/.config/linux-island/oauth.json')
-                    if (not _cid or not _csec) and os.path.exists(cfg_path):
-                        try:
-                            with open(cfg_path, 'r') as f:
-                                cdata = json.load(f)
-                                _cid = _cid or cdata.get('google_client_id')
-                                _csec = _csec or cdata.get('google_client_secret')
-                        except Exception:
-                            pass
-                    if _cid and _csec:
-                        rbody = urllib.parse.urlencode({
-                            'client_id': _cid,
-                            'client_secret': _csec,
-                            'refresh_token': cred['refresh'],
-                            'grant_type': 'refresh_token'
-                        }).encode('utf-8')
-                        rreq = urllib.request.Request('https://oauth2.googleapis.com/token', data=rbody, method='POST')
-                        with urllib.request.urlopen(rreq, timeout=4.0) as rresp:
-                            rdata = json.loads(rresp.read().decode())
-                            if rdata.get('access_token'):
-                                acc_tok = rdata['access_token']
-                                continue
-                except Exception:
-                    pass
-            if he.code == 401:
-                agy_err = 'token_expired'
-            break
-        except Exception:
-            if not agy_err:
-                agy_err = 'network'
-            break
-    if agy_live_entry:
-        break
-
-if agy_live_entry:
-    raw['ompCache'].append(agy_live_entry)
-elif agy_err:
-    raw['errors']['antigravity'] = agy_err
-
-if os.path.exists(db_path):
-    try:
-        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
-        cur = conn.cursor()
-        cur.execute("SELECT value FROM cache WHERE key LIKE 'usage_cache:report:%'")
-        for (val_str,) in cur.fetchall():
-            try:
-                entry = json.loads(val_str)
-                if isinstance(entry, dict):
-                    v = entry.get('value', entry)
-                    if isinstance(v, dict):
-                        if agy_live_entry and v.get('provider') == 'google-antigravity':
-                            continue
-                        if 'metadata' in v and isinstance(v['metadata'], dict):
-                            v['metadata'] = {k: v['metadata'][k] for k in v['metadata'] if k not in ('accountId', 'org')}
-                raw['ompCache'].append(entry)
-            except Exception:
-                pass
-        conn.close()
-    except Exception:
-        pass
-# 2. Device Native Codex
-device_codex = None
-codex_auth_path = os.path.expanduser('~/.codex/auth.json')
-if os.path.exists(codex_auth_path):
-    try:
-        with open(codex_auth_path, 'r', encoding='utf-8') as f:
-            auth_data = json.load(f)
-            tokens = auth_data.get('tokens', {})
-            access_tok = tokens.get('access_token')
-            acc_id = tokens.get('account_id')
-            if access_tok:
-                req = urllib.request.Request(
-                    'https://chatgpt.com/backend-api/wham/usage',
-                    headers={
-                        'Authorization': f'Bearer {access_tok}',
-                        'User-Agent': 'codex-cli/0.164.0',
-                        'OpenAI-Account': acc_id or ''
-                    }
-                )
-                try:
-                    with urllib.request.urlopen(req, timeout=4.0) as resp:
-                        if resp.status == 200:
-                            wham = json.loads(resp.read().decode())
-                            rl = wham.get('rate_limit', {})
-                            pw = rl.get('primary_window')
-                            sw = rl.get('secondary_window')
-                            device_codex = {
-                                'source': 'device-online',
-                                'email': wham.get('email'),
-                                'plan': wham.get('plan_type'),
-                                'primary': {
-                                    'used_percent': pw.get('used_percent', 0) if pw else 0,
-                                    'window_minutes': (pw.get('limit_window_seconds', 18000) // 60) if pw else 300,
-                                    'resets_at': pw.get('reset_at') if pw else None,
-                                } if pw else None,
-                                'secondary': {
-                                    'used_percent': sw.get('used_percent', 0) if sw else 0,
-                                    'window_minutes': (sw.get('limit_window_seconds', 604800) // 60) if sw else 10080,
-                                    'resets_at': sw.get('reset_at') if sw else None,
-                                } if sw else None,
-                            }
-                except Exception:
-                    pass
-    except Exception:
-        pass
-
-if not device_codex:
-    codex_dir = os.path.expanduser('~/.codex/sessions')
-    if os.path.isdir(codex_dir):
-        try:
-            files = sorted(glob.glob(f'{codex_dir}/*/*/*/*.jsonl'), key=os.path.getmtime, reverse=True)
-            for filepath in files[:3]:
-                try:
-                    with open(filepath, 'r', encoding='utf-8') as f:
-                        for line in reversed(f.readlines()):
-                            if '"type":"token_count"' in line and 'rate_limits' in line:
-                                obj = json.loads(line)
-                                rl = obj.get('payload', {}).get('rate_limits')
-                                if rl and (rl.get('primary') or rl.get('secondary')):
-                                    device_codex = rl
-                                    break
-                    if device_codex:
-                        break
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-raw['deviceCodex'] = device_codex
-
-# 3. Claude local presence
-claude_json = os.path.expanduser('~/.claude.json')
-claude_dir = os.path.expanduser('~/.claude')
-if os.path.exists(claude_json) or os.path.isdir(claude_dir):
-    raw['claudeLocal']['installed'] = True
-
-print(json.dumps(raw))
-)PY";
+QByteArray AiQuotaProvider::probeHelperSource() {
+    QFile file(QString::fromLatin1(PROBE_RESOURCE));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    return file.readAll();
+}
 
 AiQuotaProvider::AiQuotaProvider(QObject *parent)
     : QObject(parent) {
@@ -333,6 +59,42 @@ AiQuotaProvider::~AiQuotaProvider() {
     }
 }
 
+namespace {
+
+bool isAntigravityEntry(const QJsonValue &value) {
+    QJsonObject entry = value.toObject();
+    QJsonObject val = entry.contains(QStringLiteral("value")) && entry.value(QStringLiteral("value")).isObject()
+                          ? entry.value(QStringLiteral("value")).toObject()
+                          : entry;
+    const QString provider = val.value(QStringLiteral("provider")).toString();
+    return provider == QLatin1String("google-antigravity") || provider == QLatin1String("antigravity");
+}
+
+// An OMP report is undated cache data: `cacheOnly` rows are excluded before any
+// snapshot, so they cannot override verified quota or outlive the cache window.
+bool isLiveAntigravityEntry(const QJsonValue &value) {
+    QJsonObject entry = value.toObject();
+    QJsonObject val = entry.contains(QStringLiteral("value")) && entry.value(QStringLiteral("value")).isObject()
+                          ? entry.value(QStringLiteral("value")).toObject()
+                          : entry;
+    const QString provider = val.value(QStringLiteral("provider")).toString();
+    const bool agy = provider == QLatin1String("google-antigravity")
+                     || provider == QLatin1String("antigravity");
+    return agy && !val.value(QStringLiteral("cacheOnly")).toBool();
+}
+
+QJsonObject withoutAntigravityRows(const QJsonObject &raw) {
+    QJsonObject copy = raw;
+    QJsonArray kept;
+    for (const QJsonValue &value : raw.value(QStringLiteral("ompCache")).toArray()) {
+        if (!isAntigravityEntry(value)) kept.append(value);
+    }
+    copy[QStringLiteral("ompCache")] = kept;
+    return copy;
+}
+
+}  // namespace
+
 QString AiQuotaProvider::cacheFilePath() const {
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
                         + QStringLiteral("/linux-island");
@@ -348,19 +110,29 @@ void AiQuotaProvider::loadCachedSnapshot() {
     QJsonDocument doc = QJsonDocument::fromJson(contents);
     QJsonObject root = doc.object();
     const qint64 savedAt = qint64(root.value(QStringLiteral("savedAt")).toDouble());
-    const QJsonObject raw = root.value(QStringLiteral("raw")).toObject();
+    QJsonObject raw = root.value(QStringLiteral("raw")).toObject();
     if (raw.isEmpty() || savedAt <= 0) return;
 
     // A stale quota reading is worse than an honest "checking" state.
     constexpr qint64 kCacheTtlMs = 30LL * 60 * 1000;
-    if (QDateTime::currentMSecsSinceEpoch() - savedAt > kCacheTtlMs) return;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (nowMs - savedAt > kCacheTtlMs) return;
+
+    // Antigravity ages from its last successful fetch, not from the file write.
+    // A cache without that timestamp cannot prove freshness, so drop its rows.
+    const qint64 agyFetchedAt = qint64(root.value(QStringLiteral("agyFetchedAt")).toDouble());
+    const bool agyFresh = agyFetchedAt > 0 && nowMs - agyFetchedAt <= kCacheTtlMs;
+    if (!agyFresh) {
+        raw = withoutAntigravityRows(raw);
+    }
+    m_lastAgyFetchedAt = agyFresh ? agyFetchedAt : 0;
 
     const QByteArray rawJson = QJsonDocument(raw).toJson(QJsonDocument::Compact);
     QVariantMap snapshot = buildSnapshotFromRawJson(rawJson, QDateTime::currentMSecsSinceEpoch());
     if (!snapshot.contains(QStringLiteral("antigravity"))) return;
 
     m_lastRawJson = rawJson;
-    m_lastAgySavedAt = savedAt;
+    m_lastAgySavedAt = agyFetchedAt;
     m_antigravity = snapshot.value(QStringLiteral("antigravity")).toMap();
     m_codex = snapshot.value(QStringLiteral("codex")).toMap();
     m_claude = snapshot.value(QStringLiteral("claude")).toMap();
@@ -378,6 +150,7 @@ void AiQuotaProvider::saveCachedSnapshot(const QByteArray &rawJson) {
 
     QJsonObject root;
     root[QStringLiteral("savedAt")] = double(QDateTime::currentMSecsSinceEpoch());
+    root[QStringLiteral("agyFetchedAt")] = double(m_lastAgyFetchedAt);
     root[QStringLiteral("raw")] = rawDoc.object();
 
     const QString path = cacheFilePath();
@@ -427,6 +200,51 @@ static int parseLimitPercent(const QJsonObject &limitObj) {
     return 100;
 }
 
+namespace {
+
+struct AntigravityErrorText {
+    const char *primary;
+    const char *detail;
+};
+
+AntigravityErrorText antigravityErrorText(const QString &code) {
+    // Kept in step with ANTIGRAVITY_ERROR_TEXT in extension/lib/aiQuota.js.
+    static const QHash<QString, AntigravityErrorText> table = {
+        {QStringLiteral("oauth_config_missing"), {"Setup needed", "Set up Antigravity quota sync"}},
+        {QStringLiteral("oauth_client_invalid"), {"Setup invalid", "Check Antigravity OAuth setup"}},
+        {QStringLiteral("reauth_required"), {"Sign in again", "Check OAuth setup or sign in again"}},
+        {QStringLiteral("token_expired"), {"Sign in again", "Check OAuth setup or sign in again"}},
+        {QStringLiteral("keyring_locked"), {"Keyring locked", "Unlock keyring to sync"}},
+        {QStringLiteral("keyring_unavailable"), {"Unavailable", "Credential service unavailable"}},
+        {QStringLiteral("forbidden"), {"Access denied", "Quota access denied"}},
+        {QStringLiteral("rate_limited"), {"Rate limited", "Too many requests · retry later"}},
+        {QStringLiteral("network"), {"Unreachable", "Network error · retrying"}},
+        {QStringLiteral("service_unavailable"), {"Unavailable", "Quota service unavailable"}},
+        {QStringLiteral("invalid_response"), {"Unavailable", "Quota response unavailable"}},
+    };
+    return table.value(code, {"Offline", "No active session"});
+}
+
+bool isTerminalAntigravityError(const QString &code) {
+    static const QSet<QString> terminal = {
+        QStringLiteral("oauth_config_missing"), QStringLiteral("oauth_client_invalid"),
+        QStringLiteral("reauth_required"), QStringLiteral("token_expired"),
+        QStringLiteral("keyring_locked"), QStringLiteral("keyring_unavailable"),
+        QStringLiteral("forbidden"), QStringLiteral("invalid_response"),
+    };
+    return terminal.contains(code);
+}
+
+bool isTransientAntigravityError(const QString &code) {
+    static const QSet<QString> transient = {
+        QStringLiteral("network"), QStringLiteral("rate_limited"),
+        QStringLiteral("service_unavailable"),
+    };
+    return transient.contains(code);
+}
+
+}  // namespace
+
 QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson, qint64 nowMs) {
     QJsonDocument doc = QJsonDocument::fromJson(rawJson);
     QJsonObject root = doc.object();
@@ -445,6 +263,7 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
     agy[QStringLiteral("percent7d")] = 0;
     agy[QStringLiteral("has5h")] = false;
     agy[QStringLiteral("has7d")] = false;
+    agy[QStringLiteral("weeklyWindow")] = QVariant();
     agy[QStringLiteral("checking")] = false;
     agy[QStringLiteral("cached")] = false;
     agy[QStringLiteral("detail5h")] = QStringLiteral("5h: --%");
@@ -461,6 +280,10 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
     QString agySharedReset5;
     QString agySharedReset7;
 
+    const QString agyErrorCode = root.value(QStringLiteral("errors")).toObject()
+                                     .value(QStringLiteral("antigravity")).toString();
+    const bool agyTerminal = isTerminalAntigravityError(agyErrorCode);
+
     QJsonArray ompCache = root.value(QStringLiteral("ompCache")).toArray();
     for (const QJsonValue &v : ompCache) {
         QJsonObject entry = v.toObject();
@@ -472,6 +295,9 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
         QJsonArray limits = val.value(QStringLiteral("limits")).toArray();
 
         if (provider == QLatin1String("google-antigravity") || provider == QLatin1String("antigravity")) {
+            // An undated OMP report would override verified quota or outlive the
+            // cache window, and a stale row must not hide a terminal failure.
+            if (agyTerminal || !isLiveAntigravityEntry(v)) continue;
             int p5 = -1;
             int p7 = -1;
             int pArgon = -1;
@@ -529,6 +355,7 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
                 agy[QStringLiteral("percent7d")] = act7;
                 agy[QStringLiteral("has5h")] = p5 >= 0;
                 agy[QStringLiteral("has7d")] = p7 >= 0 || pArgon >= 0;
+                agy[QStringLiteral("weeklyWindow")] = (p7 >= 0 || pArgon >= 0) ? QStringLiteral("7d") : QVariant();
                 agy[QStringLiteral("detail5h")] = QStringLiteral("5h: ") + QString::number(act5) + QStringLiteral("%");
                 agy[QStringLiteral("detail7d")] = QStringLiteral("7d: ") + QString::number(act7) + QStringLiteral("%");
 
@@ -588,6 +415,7 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
                 claude[QStringLiteral("percent7d")] = act7;
                 claude[QStringLiteral("has5h")] = p5 >= 0;
                 claude[QStringLiteral("has7d")] = p7 >= 0;
+                claude[QStringLiteral("weeklyWindow")] = (p7 >= 0) ? QStringLiteral("7d") : QVariant();
                 claude[QStringLiteral("checking")] = false;
                 claude[QStringLiteral("cached")] = false;
                 claude[QStringLiteral("detail5h")] = QStringLiteral("5h: ") + QString::number(act5) + QStringLiteral("%");
@@ -631,6 +459,11 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
         codex[QStringLiteral("percent7d")] = rem7;
         codex[QStringLiteral("has5h")] = !pw.isEmpty();
         codex[QStringLiteral("has7d")] = !sw.isEmpty();
+        if (!sw.isEmpty()) {
+            const qint64 secondaryMinutes = qint64(sw.value(QStringLiteral("window_minutes")).toDouble());
+            codex[QStringLiteral("weeklyWindow")] = (secondaryMinutes >= 28LL * 24 * 60)
+                ? QStringLiteral("30d") : QStringLiteral("7d");
+        }
         codex[QStringLiteral("checking")] = false;
         codex[QStringLiteral("cached")] = false;
         codex[QStringLiteral("detail5h")] = QStringLiteral("5h: ") + QString::number(rem5) + QStringLiteral("%");
@@ -658,6 +491,7 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
         claude[QStringLiteral("percent7d")] = act7;
         claude[QStringLiteral("has5h")] = agyShared5 >= 0;
         claude[QStringLiteral("has7d")] = agyShared7 >= 0;
+        claude[QStringLiteral("weeklyWindow")] = (agyShared7 >= 0) ? QStringLiteral("7d") : QVariant();
         claude[QStringLiteral("checking")] = false;
         claude[QStringLiteral("cached")] = false;
         claude[QStringLiteral("detail5h")] = QStringLiteral("5h: ") + QString::number(act5) + QStringLiteral("%");
@@ -685,6 +519,7 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
             claude[QStringLiteral("altDetailText")] = QStringLiteral("Claude Code CLI installed");
             claude[QStringLiteral("has5h")] = false;
             claude[QStringLiteral("has7d")] = false;
+            claude[QStringLiteral("weeklyWindow")] = QVariant();
             claude[QStringLiteral("checking")] = false;
             claude[QStringLiteral("cached")] = false;
             claude[QStringLiteral("detail5h")] = QStringLiteral("5h: --%");
@@ -692,22 +527,13 @@ QVariantMap AiQuotaProvider::buildSnapshotFromRawJson(const QByteArray &rawJson,
         }
     }
     result[QStringLiteral("antigravity")] = agy;
-    if (!agy.value(QStringLiteral("connected")).toBool()) {
-        const QString agyErr = root.value(QStringLiteral("errors")).toObject()
-                                   .value(QStringLiteral("antigravity")).toString();
-        if (agyErr == QLatin1String("token_expired")) {
-            agy[QStringLiteral("primaryText")] = QStringLiteral("Session expired");
-            agy[QStringLiteral("detailText")] = QStringLiteral("Token expired · open CLI or refresh");
-            agy[QStringLiteral("altDetailText")] = QStringLiteral("Token expired · open CLI or refresh");
-            agy[QStringLiteral("error")] = agyErr;
-            result[QStringLiteral("antigravity")] = agy;
-        } else if (agyErr == QLatin1String("network")) {
-            agy[QStringLiteral("primaryText")] = QStringLiteral("Unreachable");
-            agy[QStringLiteral("detailText")] = QStringLiteral("Network error · retrying");
-            agy[QStringLiteral("altDetailText")] = QStringLiteral("Network error · retrying");
-            agy[QStringLiteral("error")] = agyErr;
-            result[QStringLiteral("antigravity")] = agy;
-        }
+    if (!agy.value(QStringLiteral("connected")).toBool() && !agyErrorCode.isEmpty()) {
+        const AntigravityErrorText text = antigravityErrorText(agyErrorCode);
+        agy[QStringLiteral("primaryText")] = QString::fromUtf8(text.primary);
+        agy[QStringLiteral("detailText")] = QString::fromUtf8(text.detail);
+        agy[QStringLiteral("altDetailText")] = QString::fromUtf8(text.detail);
+        agy[QStringLiteral("error")] = agyErrorCode;
+        result[QStringLiteral("antigravity")] = agy;
     }
     result[QStringLiteral("codex")] = codex;
     result[QStringLiteral("claude")] = claude;
@@ -743,7 +569,14 @@ void AiQuotaProvider::refresh() {
     }
     m_timeout->start(15000);
 
-    m_process->start(QStringLiteral("python3"), {QStringLiteral("-c"), QString::fromUtf8(PROBE_SNIPPET)});
+    const QByteArray helper = probeHelperSource();
+    if (helper.isEmpty()) {
+        // Missing resource means no probe can run: settle instead of wedging.
+        m_process->kill();
+        finishRefresh();
+        return;
+    }
+    m_process->start(QStringLiteral("python3"), {QStringLiteral("-c"), QString::fromUtf8(helper)});
 }
 
 void AiQuotaProvider::finishRefresh() {
@@ -760,25 +593,35 @@ void AiQuotaProvider::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         QByteArray stdoutData = m_process->readAllStandardOutput();
         qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
-        auto isAgyEntry = [](const QJsonValue &val) {
-            QJsonObject o = val.toObject();
-            QJsonObject v = o.contains(QStringLiteral("value")) && o.value(QStringLiteral("value")).isObject()
-                                ? o.value(QStringLiteral("value")).toObject()
-                                : o;
-            const QString p = v.value(QStringLiteral("provider")).toString();
-            return p == QLatin1String("google-antigravity") || p == QLatin1String("antigravity");
-        };
+        auto isAgyEntry = [](const QJsonValue &val) { return isLiveAntigravityEntry(val); };
 
+        bool preserved = false;
+        bool hasLiveAgy = false;
+        QJsonArray omp;
         QJsonDocument rawDoc = QJsonDocument::fromJson(stdoutData);
         if (rawDoc.isObject()) {
             QJsonObject rawObj = rawDoc.object();
-            QJsonArray omp = rawObj.value(QStringLiteral("ompCache")).toArray();
-            bool hasLiveAgy = std::any_of(omp.begin(), omp.end(), isAgyEntry);
+            omp = rawObj.value(QStringLiteral("ompCache")).toArray();
+            // Undated OMP Antigravity rows never reach a snapshot or the cache.
+            QJsonArray dated;
+            for (const QJsonValue &value : omp) {
+                if (!isAntigravityEntry(value) || isLiveAntigravityEntry(value)) dated.append(value);
+            }
+            if (dated.size() != omp.size()) {
+                omp = dated;
+                rawObj[QStringLiteral("ompCache")] = omp;
+                stdoutData = QJsonDocument(rawObj).toJson(QJsonDocument::Compact);
+            }
+            hasLiveAgy = std::any_of(omp.begin(), omp.end(), isAgyEntry);
+            const QString agyError = rawObj.value(QStringLiteral("errors")).toObject()
+                                         .value(QStringLiteral("antigravity")).toString();
             if (hasLiveAgy) {
-                m_lastAgySavedAt = nowMs;
-            } else if (rawObj.value(QStringLiteral("errors")).toObject().value(QStringLiteral("antigravity")).toString() == QLatin1String("network")
+                m_lastAgyFetchedAt = nowMs;
+            } else if (isTransientAntigravityError(agyError)
                        && !m_lastRawJson.isEmpty()
-                       && nowMs - m_lastAgySavedAt <= 30LL * 60 * 1000) {
+                       && m_lastAgyFetchedAt > 0
+                       && nowMs - m_lastAgyFetchedAt <= 30LL * 60 * 1000) {
+                // Only transient failures fall back; the reading keeps its age.
                 QJsonObject prevObj = QJsonDocument::fromJson(m_lastRawJson).object();
                 QJsonArray prevOmp = prevObj.value(QStringLiteral("ompCache")).toArray();
                 bool added = false;
@@ -794,6 +637,7 @@ void AiQuotaProvider::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
                     errs.remove(QStringLiteral("antigravity"));
                     rawObj[QStringLiteral("errors")] = errs;
                     stdoutData = QJsonDocument(rawObj).toJson(QJsonDocument::Compact);
+                    preserved = true;
                 }
             }
             m_lastRawJson = stdoutData;
@@ -804,6 +648,11 @@ void AiQuotaProvider::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
             m_antigravity = snapshot.value(QStringLiteral("antigravity")).toMap();
             m_codex = snapshot.value(QStringLiteral("codex")).toMap();
             m_claude = snapshot.value(QStringLiteral("claude")).toMap();
+            if (preserved && m_antigravity.value(QStringLiteral("connected")).toBool()) {
+                // A preserved reading keeps its real age and is marked cached;
+                // past the TTL the error is shown instead.
+                m_antigravity[QStringLiteral("cached")] = true;
+            }
             saveCachedSnapshot(stdoutData);
         }
     }

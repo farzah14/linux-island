@@ -220,3 +220,27 @@ function assertEqual(actual, expected, message) {
 }
 
 console.log('PASS: SystemMetricTile and SystemMetricsRow presentation tests');
+
+// 7. Borderless chrome: metrics, quick actions and nav tabs carry no card/pill
+{
+    const {readFileSync} = await import('node:fs');
+    const css = readFileSync(new URL('../../extension/stylesheet.css', import.meta.url), 'utf8');
+    const block = selector => {
+        const match = css.match(new RegExp(`^${selector} \\{[^}]*\\}`, 'm'));
+        assert(match, `stylesheet must define ${selector}`);
+        return match[0];
+    };
+    const fill = rule => (rule.match(/background-color:\s*([^;]+);/) || [])[1]?.trim() ?? 'none';
+    const metric = block('\\.linux-island__metric-card');
+    assert(!/border-radius/.test(metric), 'metric tile has no card radius');
+    assertEqual(fill(metric), 'transparent', 'metric tile has no card fill');
+    const quick = block('\\.linux-island__quick-pill');
+    assert(!/border-radius:\s*999px/.test(quick), 'quick action has no pill shape');
+    assertEqual(fill(quick), 'transparent', 'quick action has no pill fill');
+    const section = block('\\.linux-island__section-btn');
+    assert(!/border-radius:\s*999px/.test(section), 'nav tab has no pill shape');
+    assertEqual(fill(section), 'transparent', 'nav tab has no pill fill');
+    const quota = block('\\.linux-island__quota-window-line');
+    assert(!/border-radius:\s*999px/.test(quota), 'quota line is not a pill');
+    assertEqual(fill(quota), 'transparent', 'quota line has no pill fill');
+}

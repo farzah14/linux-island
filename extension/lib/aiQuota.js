@@ -49,6 +49,38 @@ function clamp(min, max, val) {
     return Math.max(min, Math.min(max, val));
 }
 
+// Antigravity failure codes → card text. Kept in step with
+// island-ui/ai_quota_provider.cpp and the Python helper's error codes.
+export const ANTIGRAVITY_ERROR_TEXT = {
+    oauth_config_missing: ['Setup needed', 'Set up Antigravity quota sync'],
+    oauth_client_invalid: ['Setup invalid', 'Check Antigravity OAuth setup'],
+    reauth_required: ['Sign in again', 'Check OAuth setup or sign in again'],
+    token_expired: ['Sign in again', 'Check OAuth setup or sign in again'],
+    keyring_locked: ['Keyring locked', 'Unlock keyring to sync'],
+    keyring_unavailable: ['Unavailable', 'Credential service unavailable'],
+    forbidden: ['Access denied', 'Quota access denied'],
+    rate_limited: ['Rate limited', 'Too many requests · retry later'],
+    network: ['Unreachable', 'Network error · retrying'],
+    service_unavailable: ['Unavailable', 'Quota service unavailable'],
+    invalid_response: ['Unavailable', 'Quota response unavailable'],
+};
+
+// Terminal failures must stay visible; old quota must never hide them.
+export const ANTIGRAVITY_TERMINAL_ERRORS = new Set([
+    'oauth_config_missing', 'oauth_client_invalid', 'reauth_required', 'token_expired',
+    'keyring_locked', 'keyring_unavailable', 'forbidden', 'invalid_response',
+]);
+
+export const ANTIGRAVITY_TRANSIENT_ERRORS = new Set([
+    'network', 'rate_limited', 'service_unavailable',
+]);
+
+export function describeAntigravityError(code) {
+    const known = ANTIGRAVITY_ERROR_TEXT[code];
+    if (known) return { primaryText: known[0], detailText: known[1] };
+    return { primaryText: 'Offline', detailText: 'No active session' };
+}
+
 function parseLimitItem(limit, nowMs) {
     if (!limit || typeof limit !== 'object') return null;
     const id = String(limit.id || '');
@@ -92,6 +124,17 @@ function parseLimitItem(limit, nowMs) {
     };
 }
 
+/**
+ * OMP quota reports carry no fetch time, so `cacheOnly` rows are undated cache
+ * data and must never enter a snapshot: they would otherwise override a
+ * verified live reading or outlive the cache window.
+ */
+function isUndatedAntigravityReport(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    const value = (entry.value && typeof entry.value === 'object') ? entry.value : entry;
+    return value?.provider === 'google-antigravity' && value?.cacheOnly === true;
+}
+
 export function parseOmpUsageCache(cacheEntries, nowMs = Date.now()) {
     const result = {
         antigravity: { geminiLimits: [], sharedLimits: [] },
@@ -114,6 +157,7 @@ export function parseOmpUsageCache(cacheEntries, nowMs = Date.now()) {
         }
         if (!entry || typeof entry !== 'object') continue;
 
+        if (isUndatedAntigravityReport(entry)) continue;
         const val = (entry.value && typeof entry.value === 'object') ? entry.value : entry;
         const provider = String(val.provider || '');
         const limits = Array.isArray(val.limits) ? val.limits : [];
@@ -427,10 +471,14 @@ export function buildAiQuotaSnapshot(rawSources = {}, nowMs = Date.now()) {
 
     const nineRouter = rawSources.nineRouter ? parseNineRouterUsage(rawSources.nineRouter, nowMs) : null;
 
-    // 1. Antigravity: strictly use the Google account on Antigravity
-    const agWindowsRaw = (omp?.antigravity?.geminiLimits && omp.antigravity.geminiLimits.length > 0)
+    // 1. Antigravity: strictly use the Google account on Antigravity.
+    // A terminal authentication failure outranks any stale quota report: an old
+    // OMP row must not paper over "sign in again".
+    const agyError = rawSources.errors?.antigravity;
+    const agyTerminal = ANTIGRAVITY_TERMINAL_ERRORS.has(agyError);
+    const agWindowsRaw = agyTerminal ? [] : ((omp?.antigravity?.geminiLimits && omp.antigravity.geminiLimits.length > 0)
         ? [...omp.antigravity.geminiLimits]
-        : [...(nineRouter?.antigravity || [])];
+        : [...(nineRouter?.antigravity || [])]);
 
     // Sort windows order: 5h, 7d, Argon 7d
     const agOrder = { '5h': 1, '7d': 2, 'Argon 7d': 3 };
@@ -473,24 +521,22 @@ export function buildAiQuotaSnapshot(rawSources = {}, nowMs = Date.now()) {
             altDetailText,
             has5h: agWindows.some(w => w.window === '5h'),
             has7d: agWindows.some(w => w.window === '7d' || w.window === 'Argon 7d'),
+            // Presentation label for the long window: a monthly period must
+            // read 30d, never 7d.
+            weeklyWindow: agWindows.find(w => w.window === '30d')?.window
+                || (agWindows.some(w => w.window === '7d' || w.window === 'Argon 7d') ? '7d' : null),
             windows: agWindows,
         };
     } else {
-        const agErr = rawSources.errors?.antigravity;
-        const isExpired = agErr === 'token_expired';
-        const isNetwork = agErr === 'network';
-        const errPrimary = isExpired ? 'Session expired' : (isNetwork ? 'Unreachable' : 'Offline');
-        const errDetail = isExpired
-            ? 'Token expired · open CLI or refresh'
-            : (isNetwork ? 'Network error · retrying' : 'No active session');
+        const text = describeAntigravityError(agyError);
         antigravityState = {
             connected: false,
             remainingPercent: 0,
             usedPercent: 0,
-            primaryText: errPrimary,
-            detailText: errDetail,
-            altDetailText: errDetail,
-            error: agErr || null,
+            primaryText: text.primaryText,
+            detailText: text.detailText,
+            altDetailText: text.detailText,
+            error: agyError || null,
             has5h: false,
             has7d: false,
             windows: [],
@@ -543,6 +589,8 @@ export function buildAiQuotaSnapshot(rawSources = {}, nowMs = Date.now()) {
             altDetailText,
             has5h: codexWindows.some(w => w.window === '5h'),
             has7d: codexWindows.some(w => w.window === '7d' || w.window === '30d'),
+            weeklyWindow: codexWindows.find(w => w.window === '30d')?.window
+                || (codexWindows.some(w => w.window === '7d') ? '7d' : null),
             windows: codexWindows,
         };
     } else {
@@ -598,6 +646,8 @@ export function buildAiQuotaSnapshot(rawSources = {}, nowMs = Date.now()) {
             source: 'standalone',
             has5h: claudeWindows.some(w => w.window === '5h'),
             has7d: claudeWindows.some(w => w.window === '7d' || w.window === '30d'),
+            weeklyWindow: claudeWindows.find(w => w.window === '30d')?.window
+                || (claudeWindows.some(w => w.window === '7d') ? '7d' : null),
             windows: claudeWindows,
         };
     } else if (omp?.antigravity?.sharedLimits && omp.antigravity.sharedLimits.length > 0) {
@@ -627,6 +677,8 @@ export function buildAiQuotaSnapshot(rawSources = {}, nowMs = Date.now()) {
             source: 'antigravity-shared',
             has5h: sharedWindows.some(w => w.window === '5h'),
             has7d: sharedWindows.some(w => w.window === '7d' || w.window === '30d'),
+            weeklyWindow: sharedWindows.find(w => w.window === '30d')?.window
+                || (sharedWindows.some(w => w.window === '7d') ? '7d' : null),
             windows: sharedWindows,
         };
     } else if (rawSources.claudeLocal?.installed) {
@@ -665,293 +717,20 @@ export function buildAiQuotaSnapshot(rawSources = {}, nowMs = Date.now()) {
     };
 }
 
-const PROBE_PYTHON_SNIPPET = `
-import sqlite3, os, glob, json, urllib.request, urllib.parse, urllib.error, datetime
-
-raw = {'ompCache': [], 'deviceCodex': None, 'claudeLocal': {'installed': False}, 'errors': {}}
-
-# On dual-stack hosts getaddrinfo returns AAAA first and every Google/OpenAI
-# connect then stalls ~11s waiting for the broken IPv6 route before falling
-# back to IPv4. Prefer A records so the whole probe finishes in ~1s.
-import socket as _socket
-_orig_getaddrinfo = _socket.getaddrinfo
-def _prefer_ipv4(host, port, family=0, type=0, proto=0, flags=0):
-    try:
-        infos = _orig_getaddrinfo(host, port, _socket.AF_INET, type, proto, flags)
-        if infos:
-            return infos
-    except Exception:
-        pass
-    return _orig_getaddrinfo(host, port, family, type, proto, flags)
-_socket.getaddrinfo = _prefer_ipv4
-
-def iso_to_ms(iso_str):
-    if not iso_str or not isinstance(iso_str, str):
-        return None
-    try:
-        dt = datetime.datetime.fromisoformat(iso_str.replace('Z', '+00:00'))
-        return int(dt.timestamp() * 1000)
-    except Exception:
-        return None
-
-# 1. Live Google Antigravity API (Keyring + OMP Credentials) with OMP Cache fallback
-agy_live_entry = None
-agy_creds = []
-try:
-    import gi
-    gi.require_version('Secret', '1')
-    from gi.repository import Secret
-    s = Secret.Schema.new("org.freedesktop.Secret.Generic", Secret.SchemaFlags.NONE, {
-        "service": Secret.SchemaAttributeType.STRING,
-        "username": Secret.SchemaAttributeType.STRING,
-    })
-    sec_val = Secret.password_lookup_sync(s, {"service": "gemini", "username": "antigravity"}, None)
-    if sec_val:
-        sec_data = json.loads(sec_val)
-        tok_obj = sec_data.get("token", {})
-        if tok_obj.get("access_token"):
-            agy_creds.append({
-                "access": tok_obj.get("access_token"),
-                "refresh": tok_obj.get("refresh_token"),
-                "email": sec_data.get("id_token_email"),
-                "projectId": "aicode-consumers"
-            })
-except Exception:
-    pass
-
-db_path = os.path.expanduser('~/.omp/agent/agent.db')
-if os.path.exists(db_path):
-    try:
-        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
-        cur = conn.cursor()
-        cur.execute("SELECT data FROM auth_credentials WHERE provider='google-antigravity' AND disabled_cause IS NULL ORDER BY updated_at DESC LIMIT 1")
-        row = cur.fetchone()
-        if row and row[0]:
-            c_data = json.loads(row[0])
-            if c_data.get("access"):
-                agy_creds.append({
-                    "access": c_data.get("access"),
-                    "refresh": c_data.get("refresh"),
-                    "email": c_data.get("email"),
-                    "projectId": c_data.get("projectId") or "aicode-consumers"
-                })
-        conn.close()
-    except Exception:
-        pass
-
-ua = 'antigravity/hub/2.26.0 (aidev_client; os_type=linux; arch=amd64; cl=1005016104)'
-agy_err = None
-for cred in agy_creds:
-    acc_tok = cred['access']
-    for attempt in range(2):
-        try:
-            req = urllib.request.Request(
-                'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
-                data=json.dumps({'project': cred['projectId']}).encode('utf-8'),
-                headers={
-                    'Authorization': f'Bearer {acc_tok}',
-                    'Content-Type': 'application/json',
-                    'User-Agent': ua
-                },
-                method='POST'
-            )
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
-                if resp.status == 200:
-                    qsum = json.loads(resp.read().decode())
-                    limits = []
-                    for g in qsum.get('groups', []):
-                        for b in g.get('buckets', []):
-                            if b.get('disabled') is True:
-                                continue
-                            bid = str(b.get('bucketId') or '')
-                            win_raw = str(b.get('window') or '').lower()
-                            dname = str(b.get('displayName') or '')
-                            rf = b.get('remainingFraction')
-                            if rf is None:
-                                continue
-                            rf = max(0.0, min(1.0, float(rf)))
-                            dur_ms = 18000000 if ('5h' in win_raw or '5h' in bid) else 604800000
-                            win_id = '5h' if dur_ms == 18000000 else 'weekly'
-                            win_lbl = '5 Hour' if dur_ms == 18000000 else 'Weekly'
-                            reset_ms = iso_to_ms(b.get('resetTime'))
-                            if bid.startswith('3p-') or 'claude' in dname.lower() or 'gpt' in dname.lower():
-                                providers_sub = [('anthropic', 'Claude & GPT (shared)'), ('openai', 'Claude & GPT (shared)')]
-                            elif 'argon' in bid.lower():
-                                providers_sub = [('google', 'Gemini (Argon)')]
-                            else:
-                                providers_sub = [('google', 'Gemini')]
-                            for p_sub, lbl in providers_sub:
-                                limits.append({
-                                    'id': f'google-antigravity:{p_sub}:default:{bid}',
-                                    'label': lbl,
-                                    'window': {
-                                        'id': win_id,
-                                        'label': win_lbl,
-                                        'durationMs': dur_ms,
-                                        'resetsAt': reset_ms
-                                    },
-                                    'amount': {
-                                        'unit': 'percent',
-                                        'remainingFraction': rf,
-                                        'usedFraction': 1.0 - rf,
-                                        'remaining': rf * 100.0,
-                                        'used': (1.0 - rf) * 100.0,
-                                        'limit': 100
-                                    },
-                                    'status': 'ok'
-                                })
-                    if limits:
-                        agy_live_entry = {
-                            'value': {
-                                'provider': 'google-antigravity',
-                                'limits': limits,
-                                'metadata': {'email': cred.get('email')} if cred.get('email') else {}
-                            }
-                        }
-                        break
-        except urllib.error.HTTPError as he:
-            if he.code == 401 and attempt == 0 and cred.get('refresh'):
-                try:
-                    _cid = os.environ.get('GOOGLE_CLIENT_ID')
-                    _csec = os.environ.get('GOOGLE_CLIENT_SECRET')
-                    cfg_path = os.path.expanduser('~/.config/linux-island/oauth.json')
-                    if (not _cid or not _csec) and os.path.exists(cfg_path):
-                        try:
-                            with open(cfg_path, 'r') as f:
-                                cdata = json.load(f)
-                                _cid = _cid or cdata.get('google_client_id')
-                                _csec = _csec or cdata.get('google_client_secret')
-                        except Exception:
-                            pass
-                    if _cid and _csec:
-                        rbody = urllib.parse.urlencode({
-                            'client_id': _cid,
-                            'client_secret': _csec,
-                            'refresh_token': cred['refresh'],
-                            'grant_type': 'refresh_token'
-                        }).encode('utf-8')
-                        rreq = urllib.request.Request('https://oauth2.googleapis.com/token', data=rbody, method='POST')
-                        with urllib.request.urlopen(rreq, timeout=4.0) as rresp:
-                            rdata = json.loads(rresp.read().decode())
-                            if rdata.get('access_token'):
-                                acc_tok = rdata['access_token']
-                                continue
-                except Exception:
-                    pass
-            if he.code == 401:
-                agy_err = 'token_expired'
-            break
-        except Exception:
-            if not agy_err:
-                agy_err = 'network'
-            break
-    if agy_live_entry:
-        break
-
-if agy_live_entry:
-    raw['ompCache'].append(agy_live_entry)
-elif agy_err:
-    raw['errors']['antigravity'] = agy_err
-
-if os.path.exists(db_path):
-    try:
-        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
-        cur = conn.cursor()
-        cur.execute("SELECT value FROM cache WHERE key LIKE 'usage_cache:report:%'")
-        for (val_str,) in cur.fetchall():
-            try:
-                entry = json.loads(val_str)
-                if isinstance(entry, dict):
-                    v = entry.get('value', entry)
-                    if isinstance(v, dict):
-                        if agy_live_entry and v.get('provider') == 'google-antigravity':
-                            continue
-                        if 'metadata' in v and isinstance(v['metadata'], dict):
-                            v['metadata'] = {k: v['metadata'][k] for k in v['metadata'] if k not in ('accountId', 'org')}
-                raw['ompCache'].append(entry)
-            except Exception:
-                pass
-        conn.close()
-    except Exception:
-        pass
-# 2. Device Native Codex (~/.codex/auth.json live sync + session fallback)
-device_codex = None
-codex_auth_path = os.path.expanduser('~/.codex/auth.json')
-if os.path.exists(codex_auth_path):
-    try:
-        with open(codex_auth_path, 'r', encoding='utf-8') as f:
-            auth_data = json.load(f)
-            tokens = auth_data.get('tokens', {})
-            access_tok = tokens.get('access_token')
-            acc_id = tokens.get('account_id')
-            if access_tok:
-                req = urllib.request.Request(
-                    'https://chatgpt.com/backend-api/wham/usage',
-                    headers={
-                        'Authorization': f'Bearer {access_tok}',
-                        'User-Agent': 'codex-cli/0.164.0',
-                        'OpenAI-Account': acc_id or ''
-                    }
-                )
-                try:
-                    with urllib.request.urlopen(req, timeout=4.0) as resp:
-                        if resp.status == 200:
-                            wham = json.loads(resp.read().decode())
-                            rl = wham.get('rate_limit', {})
-                            pw = rl.get('primary_window')
-                            sw = rl.get('secondary_window')
-                            device_codex = {
-                                'source': 'device-online',
-                                'email': wham.get('email'),
-                                'plan': wham.get('plan_type'),
-                                'primary': {
-                                    'used_percent': pw.get('used_percent', 0) if pw else 0,
-                                    'window_minutes': (pw.get('limit_window_seconds', 18000) // 60) if pw else 300,
-                                    'resets_at': pw.get('reset_at') if pw else None,
-                                } if pw else None,
-                                'secondary': {
-                                    'used_percent': sw.get('used_percent', 0) if sw else 0,
-                                    'window_minutes': (sw.get('limit_window_seconds', 604800) // 60) if sw else 10080,
-                                    'resets_at': sw.get('reset_at') if sw else None,
-                                } if sw else None,
-                            }
-                except Exception:
-                    pass
-    except Exception:
-        pass
-
-if not device_codex:
-    codex_dir = os.path.expanduser('~/.codex/sessions')
-    if os.path.isdir(codex_dir):
-        try:
-            files = sorted(glob.glob(f'{codex_dir}/*/*/*/*.jsonl'), key=os.path.getmtime, reverse=True)
-            for filepath in files[:3]:
-                try:
-                    with open(filepath, 'r', encoding='utf-8') as f:
-                        for line in reversed(f.readlines()):
-                            if '"type":"token_count"' in line and 'rate_limits' in line:
-                                obj = json.loads(line)
-                                rl = obj.get('payload', {}).get('rate_limits')
-                                if rl and (rl.get('primary') or rl.get('secondary')):
-                                    device_codex = rl
-                                    break
-                    if device_codex:
-                        break
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-raw['deviceCodex'] = device_codex
-
-# 3. Claude local presence
-claude_json = os.path.expanduser('~/.claude.json')
-claude_dir = os.path.expanduser('~/.claude')
-if os.path.exists(claude_json) or os.path.isdir(claude_dir):
-    raw['claudeLocal']['installed'] = True
-
-print(json.dumps(raw))
-`.trim();
+// The Python helper is the single probe implementation shared with the Qt
+// collector (island-ui embeds the same file as a resource).
+const PROBE_HELPER_PATH = (() => {
+    try {
+        if (!Gio?.File || typeof import.meta === 'undefined' || !import.meta.url) return null;
+        // GJS has no URL global; Gio.File resolves the module URI and rejects
+        // non-file schemes (its get_path() is null for them).
+        const moduleFile = Gio.File.new_for_uri(import.meta.url);
+        const parent = moduleFile.get_parent();
+        const helper = parent?.get_child('ai_quota_probe.py');
+        return helper?.get_path() || null;
+    } catch (_) {}
+    return null;
+})();
 
 /**
  * Overlay "still working" / "restored from cache" markers onto a snapshot.
@@ -999,11 +778,15 @@ export class AiQuotaCollector {
         const fresh = cached && this._cacheTtlMs > 0
             && this._now() - (Number(cached.savedAt) || 0) <= this._cacheTtlMs;
         if (cached && fresh) {
+            const agyFetchedAt = Number(cached.agyFetchedAt) || 0;
+            const agyFresh = agyFetchedAt > 0
+                && (this._cacheTtlMs <= 0 || this._now() - agyFetchedAt <= this._cacheTtlMs);
+            const raw = agyFresh ? cached.raw : stripAntigravityCache(cached.raw);
             this._fromCache = true;
-            this._lastRaw = cached.raw;
-            this._lastAgyAt = Number(cached.savedAt) || 0;
+            this._lastRaw = raw;
+            this._lastAgyAt = agyFresh ? agyFetchedAt : 0;
             this._lastSnapshot = applySnapshotStatus(
-                buildAiQuotaSnapshot(cached.raw, this._now()), { cached: true });
+                buildAiQuotaSnapshot(raw, this._now()), { cached: true });
         } else {
             this._lastSnapshot = buildAiQuotaSnapshot({}, this._now());
         }
@@ -1083,8 +866,14 @@ export class AiQuotaCollector {
         // drain promise continuations, so `await` on the subprocess callback
         // would leave the page on its initial snapshot forever.
         return new Promise(resolve => {
+            if (!PROBE_HELPER_PATH) {
+                this._refreshing = false;
+                this._flushCallbacks(this._present());
+                resolve(this._present());
+                return;
+            }
             const proc = new Gio.Subprocess({
-                argv: ['python3', '-c', PROBE_PYTHON_SNIPPET],
+                argv: ['python3', PROBE_HELPER_PATH],
                 flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
             });
             proc.init(null);
@@ -1136,31 +925,49 @@ export class AiQuotaCollector {
     }
 
     _acceptProbeResult(raw) {
+        // Undated OMP rows never reach a snapshot: they would override a
+        // verified reading or outlive the cache window. Keep the payload
+        // untouched when there is nothing to drop.
         let effectiveRaw = raw;
+        let incoming = Array.isArray(raw?.ompCache) ? raw.ompCache : [];
+        const dated = incoming.filter(e => !isUndatedAntigravityReport(e));
+        if (dated.length !== incoming.length) {
+            incoming = dated;
+            effectiveRaw = { ...raw, ompCache: dated };
+        }
         const isAgyEntry = e => {
             const v = (e && typeof e === 'object' && e.value && typeof e.value === 'object') ? e.value : e;
             return v?.provider === 'google-antigravity';
         };
-        const hasLiveAgy = Array.isArray(raw?.ompCache) && raw.ompCache.some(isAgyEntry);
+        const hasLiveAgy = Array.isArray(incoming) && incoming.some(isAgyEntry);
+        let preserved = false;
         if (hasLiveAgy) {
             this._lastAgyAt = this._now();
-        } else if (raw?.errors?.antigravity === 'network' && this._lastRaw?.ompCache
+        } else if (ANTIGRAVITY_TRANSIENT_ERRORS.has(raw?.errors?.antigravity) && this._lastRaw?.ompCache
+            && this._lastAgyAt > 0
             && (this._cacheTtlMs <= 0 || this._now() - this._lastAgyAt <= this._cacheTtlMs)) {
+            // Only transient failures may fall back to the last verified
+            // reading, and it keeps its real age: a failed probe never
+            // refreshes it. Past the TTL the error is shown instead.
             const prevAgy = this._lastRaw.ompCache.filter(isAgyEntry);
             if (prevAgy.length > 0) {
                 const nextErrors = { ...(raw.errors || {}) };
                 delete nextErrors.antigravity;
                 effectiveRaw = {
-                    ...raw,
-                    ompCache: [...(Array.isArray(raw.ompCache) ? raw.ompCache : []), ...prevAgy],
+                    ...effectiveRaw,
+                    ompCache: [...incoming, ...prevAgy],
                     errors: nextErrors,
                 };
+                preserved = true;
             }
         }
         this._lastRaw = effectiveRaw;
         this._lastSnapshot = buildAiQuotaSnapshot(effectiveRaw, this._now());
+        if (preserved && this._lastSnapshot.antigravity?.connected) {
+            this._lastSnapshot.antigravity = { ...this._lastSnapshot.antigravity, cached: true };
+        }
         this._hasLiveData = true;
-        this._fromCache = false;
+        this._fromCache = preserved;
         this._writeProbeCache(effectiveRaw);
         this._flushCallbacks(this._present());
     }
@@ -1174,7 +981,11 @@ export class AiQuotaCollector {
             const parsed = JSON.parse(text);
             if (!parsed || typeof parsed !== 'object' || !parsed.raw) return null;
             // TTL is enforced by the constructor so every cache source obeys it.
-            return { raw: parsed.raw, savedAt: Number(parsed.savedAt) || 0 };
+            return {
+                raw: parsed.raw,
+                savedAt: Number(parsed.savedAt) || 0,
+                agyFetchedAt: Number(parsed.agyFetchedAt) || 0,
+            };
         } catch (_) {
             return null;
         }
@@ -1185,7 +996,11 @@ export class AiQuotaCollector {
         try {
             const dir = GLib.path_get_dirname(this._cachePath);
             GLib.mkdir_with_parents(dir, 0o700);
-            const payload = JSON.stringify({ savedAt: this._now(), raw });
+            const payload = JSON.stringify({
+                savedAt: this._now(),
+                agyFetchedAt: this._lastAgyAt || 0,
+                raw,
+            });
             GLib.file_set_contents_full(this._cachePath, payload, GLib.FileSetContentsFlags.CONSISTENT, 0o600);
         } catch (_) {}
     }
@@ -1197,6 +1012,20 @@ export class AiQuotaCollector {
             try { cb(snapshot); } catch (_) {}
         }
     }
+}
+
+/**
+ * Drop Antigravity rows whose age cannot be established. Legacy cache files
+ * carry no successful-fetch timestamp, so their quota must not be shown.
+ */
+function stripAntigravityCache(raw) {
+    if (!raw || typeof raw !== 'object') return raw;
+    const isAgy = e => {
+        const v = (e && typeof e === 'object' && e.value && typeof e.value === 'object') ? e.value : e;
+        return v?.provider === 'google-antigravity';
+    };
+    const ompCache = Array.isArray(raw.ompCache) ? raw.ompCache.filter(e => !isAgy(e)) : raw.ompCache;
+    return { ...raw, ompCache: ompCache || [] };
 }
 
 function defaultProbeCachePath() {

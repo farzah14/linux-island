@@ -36,28 +36,29 @@
 .linux-island__metric-tile { border: 0; padding: 2px 4px; }
 .linux-island__metric-label { font-size: 11px; font-weight: 600; }
 .linux-island__metric-value { font-size: 11px; font-weight: bold; }
-.linux-island__metric-card { border-radius: 10px; border: 1px solid transparent; padding: 5px 8px; spacing: 1px; }
+.linux-island__metric-card { border: 0; padding: 0; spacing: 1px; background-color: transparent; }
 .linux-island__metric-card-title { font-size: 9px; font-weight: 600; }
 .linux-island__metric-card-value { font-size: 13px; font-weight: bold; }
 .linux-island__metric-track { border-radius: 2px; }
 .linux-island__metric-fill { border-radius: 2px; }
 .linux-island__quick-toggle { border-radius: 10px; padding: 0; border: 0; }
-.linux-island__quick-pill { border-radius: 999px; height: 22px; padding: 0 8px; border: 1px solid transparent; font-size: 10px; font-weight: 600; }
-.linux-island__quick-pill--active { border-radius: 999px; height: 22px; padding: 0 8px; border: 1px solid transparent; font-size: 10px; font-weight: 600; }
+.linux-island__quick-pill { border: 1px solid transparent; border-radius: 0; height: 22px; padding: 0 6px; background-color: transparent; font-size: 10px; font-weight: 600; }
+.linux-island__quick-pill--active { border: 1px solid transparent; border-radius: 0; height: 22px; padding: 0 6px; background-color: transparent; font-size: 10px; font-weight: 600; }
 .linux-island__carousel-dot { width: 5px; height: 5px; border-radius: 3px; border: 0; padding: 0; }
 .linux-island__carousel-dot--active { width: 14px; height: 5px; border-radius: 3px; border: 0; padding: 0; }
 .linux-island__player-badge { font-size: 10px; font-weight: 600; border-radius: 6px; padding: 1px 6px; border: 0; }
 .linux-island__section-nav { spacing: 4px; padding-bottom: 2px; }
-.linux-island__section-btn { border-radius: 999px; height: 22px; padding: 0 9px; border: 1px solid transparent; font-size: 10px; font-weight: 600; }
-.linux-island__section-btn--active { border-radius: 999px; height: 22px; padding: 0 9px; border: 1px solid transparent; font-size: 10px; font-weight: bold; }
+.linux-island__section-btn { border: 1px solid transparent; border-radius: 0; height: 22px; padding: 0 6px; background-color: transparent; font-size: 10px; font-weight: 600; }
+.linux-island__section-btn--active { border: 1px solid transparent; border-radius: 0; height: 22px; padding: 0 6px; background-color: transparent; font-size: 10px; font-weight: bold; }
 .linux-island__wa-dot { width: 6px; height: 6px; border-radius: 3px; }
 .linux-island__wa-row { border-radius: 12px; border: 1px solid transparent; }
-.linux-island__quota-row { border: 0; padding: 2px 4px; background-color: transparent; }
-.linux-island__quota-card { border-radius: 10px; border: 1px solid transparent; padding: 6px 8px; }
-.linux-island__quota-window-card { border-radius: 8px; border: 1px solid transparent; padding: 4px 8px; }
-.linux-island__quota-pill-btn { font-size: 10px; font-weight: 600; border-radius: 999px; padding: 1px 7px; border: 1px solid transparent; }
-.linux-island__quota-pill-btn--active { font-size: 10px; font-weight: 600; border-radius: 999px; padding: 1px 7px; border: 1px solid transparent; }
-.linux-island__quota-toggle-btn { width: auto; min-width: 32px; padding: 0 8px; font-size: 10px; font-weight: 600; }
+.linux-island__quota-row { border: 0; padding: 0; background-color: transparent; }
+.linux-island__quota-window-line { border: 1px solid transparent; border-radius: 0; padding: 0 2px; background-color: transparent; font-size: 11px; }
+.linux-island__quota-card { border: 0; border-radius: 0; padding: 0; background-color: transparent; }
+.linux-island__quota-window-card { border: 0; border-radius: 0; padding: 0; background-color: transparent; }
+
+
+
 .linux-island__time-section { spacing: 5px; padding: 0; }
 .linux-island__timer-clock { font-size: 22px; font-weight: bold; }
 .linux-island__timer-phase { font-size: 10px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid transparent; }
@@ -199,8 +200,8 @@
 }
 
 .linux-island--dark .linux-island__metric-card {
-    background-color: #1C1C1C;
-    border-color: #262927;
+    background-color: transparent;
+    border: 0;
 }
 
 .linux-island--dark .linux-island__metric-card-title {
@@ -245,25 +246,30 @@
 }
 
 .linux-island--dark .linux-island__quick-pill {
-    background-color: #1C1C1C;
-    border-color: #262927;
+    background-color: transparent;
+    border-color: transparent;
     color: #999B9D;
 }
 
 .linux-island--dark .linux-island__quick-pill:hover {
-    background-color: #262827;
-    color: #F4F6F5;
+    background-color: transparent;
+    color: #7AE28A;
 }
 
 .linux-island--dark .linux-island__quick-pill--active {
-    background-color: #262827;
-    border-color: #59D66C;
+    background-color: transparent;
     color: #59D66C;
+    font-weight: bold;
 }
 
 .linux-island--dark .linux-island__quick-pill--active:hover {
-    background-color: #262827;
+    background-color: transparent;
     color: #7AE28A;
+}
+
+.linux-island--dark .linux-island__quick-pill:focus {
+    border-color: #59D66C;
+    color: #F4F6F5;
 }
 
 .linux-island--dark .linux-island__carousel-dot {
@@ -292,30 +298,34 @@
 }
 
 .linux-island--dark .linux-island__section-btn {
-    background-color: #1C1C1C;
-    border-color: transparent;
+    background-color: transparent;
     color: #999B9D;
 }
 
 .linux-island--dark .linux-island__section-btn:hover {
-    background-color: #262827;
+    background-color: transparent;
     color: #F4F6F5;
 }
 
 .linux-island--dark .linux-island__section-btn:active {
-    background-color: #262827;
+    background-color: transparent;
+    color: #7AE28A;
+}
+
+.linux-island--dark .linux-island__section-btn:focus {
+    border-color: #59D66C;
     color: #F4F6F5;
 }
 
 .linux-island--dark .linux-island__section-btn--active {
-    background-color: #59D66C;
-    border-color: transparent;
-    color: #08100A;
+    background-color: transparent;
+    color: #59D66C;
+    font-weight: bold;
 }
 
 .linux-island--dark .linux-island__section-btn--active:hover {
-    background-color: #7AE28A;
-    color: #08100A;
+    background-color: transparent;
+    color: #7AE28A;
 }
 
 .linux-island--dark .linux-island__wa-dot {
@@ -334,45 +344,45 @@
 }
 
 .linux-island--dark .linux-island__quota-card {
-    background-color: #1C1C1C;
-    border-color: #262927;
+    background-color: transparent;
+    border: 0;
 }
 
 .linux-island--dark .linux-island__quota-window-card {
-    background-color: #1C1C1C;
-    border-color: #262927;
+    background-color: transparent;
+    border: 0;
 }
 
-.linux-island--dark .linux-island__quota-pill-btn {
-    background-color: #1C1C1C;
-    border-color: #262927;
+.linux-island--dark .linux-island__quota-window-line {
+    background-color: transparent;
+    border-color: transparent;
     color: #999B9D;
 }
 
-.linux-island--dark .linux-island__quota-pill-btn:hover {
-    background-color: #262827;
+.linux-island--dark .linux-island__quota-window-line:hover {
+    background-color: transparent;
     color: #F4F6F5;
 }
 
-.linux-island--dark .linux-island__quota-pill-btn:active {
-    background-color: #262827;
+.linux-island--dark .linux-island__quota-window-line:active {
+    background-color: transparent;
     color: #F4F6F5;
 }
 
-.linux-island--dark .linux-island__quota-pill-btn--active {
-    background-color: #262827;
-    border-color: #59D66C;
+.linux-island--dark .linux-island__quota-window-line--active {
+    background-color: transparent;
     color: #59D66C;
+    font-weight: bold;
 }
 
-.linux-island--dark .linux-island__quota-toggle-btn {
-    background-color: #1C1C1C;
-    color: #999B9D;
-}
-
-.linux-island--dark .linux-island__quota-toggle-btn:hover {
-    background-color: #262827;
+.linux-island--dark .linux-island__quota-window-line:focus {
+    border-color: #59D66C;
     color: #F4F6F5;
+}
+
+.linux-island--dark .linux-island__quota-window-line--active:hover {
+    background-color: transparent;
+    color: #7AE28A;
 }
 
 .linux-island--dark .linux-island__storage--critical .linux-island__metric-value {
@@ -629,8 +639,8 @@
 }
 
 .linux-island--light .linux-island__metric-card {
-    background-color: #E6EAEC;
-    border-color: #C4CCD0;
+    background-color: transparent;
+    border: 0;
 }
 
 .linux-island--light .linux-island__metric-card-title {
@@ -675,25 +685,30 @@
 }
 
 .linux-island--light .linux-island__quick-pill {
-    background-color: #E6EAEC;
-    border-color: #C4CCD0;
+    background-color: transparent;
+    border-color: transparent;
     color: #454C4E;
 }
 
 .linux-island--light .linux-island__quick-pill:hover {
-    background-color: #D6DCE0;
-    color: #111413;
+    background-color: transparent;
+    color: #0F5D2B;
 }
 
 .linux-island--light .linux-island__quick-pill--active {
-    background-color: #D6DCE0;
-    border-color: #147A38;
+    background-color: transparent;
     color: #147A38;
+    font-weight: bold;
 }
 
 .linux-island--light .linux-island__quick-pill--active:hover {
-    background-color: #D6DCE0;
+    background-color: transparent;
     color: #0F5D2B;
+}
+
+.linux-island--light .linux-island__quick-pill:focus {
+    border-color: #147A38;
+    color: #111413;
 }
 
 .linux-island--light .linux-island__carousel-dot {
@@ -722,30 +737,34 @@
 }
 
 .linux-island--light .linux-island__section-btn {
-    background-color: #E6EAEC;
-    border-color: transparent;
+    background-color: transparent;
     color: #454C4E;
 }
 
 .linux-island--light .linux-island__section-btn:hover {
-    background-color: #D6DCE0;
+    background-color: transparent;
     color: #111413;
 }
 
 .linux-island--light .linux-island__section-btn:active {
-    background-color: #D6DCE0;
+    background-color: transparent;
+    color: #0F5D2B;
+}
+
+.linux-island--light .linux-island__section-btn:focus {
+    border-color: #147A38;
     color: #111413;
 }
 
 .linux-island--light .linux-island__section-btn--active {
-    background-color: #147A38;
-    border-color: transparent;
-    color: #F7F9FA;
+    background-color: transparent;
+    color: #147A38;
+    font-weight: bold;
 }
 
 .linux-island--light .linux-island__section-btn--active:hover {
-    background-color: #0F5D2B;
-    color: #F7F9FA;
+    background-color: transparent;
+    color: #0F5D2B;
 }
 
 .linux-island--light .linux-island__wa-dot {
@@ -764,45 +783,45 @@
 }
 
 .linux-island--light .linux-island__quota-card {
-    background-color: #E6EAEC;
-    border-color: #C4CCD0;
+    background-color: transparent;
+    border: 0;
 }
 
 .linux-island--light .linux-island__quota-window-card {
-    background-color: #E6EAEC;
-    border-color: #C4CCD0;
+    background-color: transparent;
+    border: 0;
 }
 
-.linux-island--light .linux-island__quota-pill-btn {
-    background-color: #E6EAEC;
-    border-color: #C4CCD0;
+.linux-island--light .linux-island__quota-window-line {
+    background-color: transparent;
+    border-color: transparent;
     color: #454C4E;
 }
 
-.linux-island--light .linux-island__quota-pill-btn:hover {
-    background-color: #D6DCE0;
+.linux-island--light .linux-island__quota-window-line:hover {
+    background-color: transparent;
     color: #111413;
 }
 
-.linux-island--light .linux-island__quota-pill-btn:active {
-    background-color: #D6DCE0;
+.linux-island--light .linux-island__quota-window-line:active {
+    background-color: transparent;
     color: #111413;
 }
 
-.linux-island--light .linux-island__quota-pill-btn--active {
-    background-color: #D6DCE0;
-    border-color: #147A38;
+.linux-island--light .linux-island__quota-window-line--active {
+    background-color: transparent;
     color: #147A38;
+    font-weight: bold;
 }
 
-.linux-island--light .linux-island__quota-toggle-btn {
-    background-color: #E6EAEC;
-    color: #454C4E;
-}
-
-.linux-island--light .linux-island__quota-toggle-btn:hover {
-    background-color: #D6DCE0;
+.linux-island--light .linux-island__quota-window-line:focus {
+    border-color: #147A38;
     color: #111413;
+}
+
+.linux-island--light .linux-island__quota-window-line--active:hover {
+    background-color: transparent;
+    color: #0F5D2B;
 }
 
 .linux-island--light .linux-island__storage--critical .linux-island__metric-value {

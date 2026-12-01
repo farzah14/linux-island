@@ -7,6 +7,7 @@
 #include <QDBusPendingCall>
 #include <QElapsedTimer>
 #include <QThread>
+#include <cstdio>
 #include "time_client.h"
 
 class FakeTime : public QObject, protected QDBusContext {
@@ -27,7 +28,11 @@ public slots:
         emit TimerChanged(1, {{"state", "finished"}, {"mode", "pomodoro"}, {"completedFocus", 1}});
     }
     void Block() { QThread::msleep(1200); }
-    bool StartTimer(const QVariantMap &) { qInfo("started"); return true; }
+    bool StartTimer(const QVariantMap &) {
+        std::puts("started");
+        std::fflush(stdout);
+        return true;
+    }
 signals:
     void TimerChanged(quint64 revision, const QVariantMap &timer);
 private:
@@ -110,7 +115,8 @@ int main(int argc, char **argv) {
         if (!bus.registerObject("/io/github/linuxisland/Core", &fake,
                                 QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals)
             || !bus.registerService("io.github.linuxisland.Core")) return 2;
-        qInfo("ready");
+        std::puts("ready");
+        std::fflush(stdout);
         return app.exec();
     }
     TestTimeClient test;

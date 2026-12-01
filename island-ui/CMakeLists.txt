@@ -165,6 +165,14 @@ qt_add_qml_module(linux-island-ui
         ${CMAKE_SOURCE_DIR}/extension/icons/ui/island-symbolic.svg
 )
 
+# The quota probe is one Python file shared with the GNOME extension. Embedding
+# it keeps the installed UI free of repository paths.
+qt_add_resources(linux-island-ui "quota_probe"
+    PREFIX "/linux-island"
+    BASE "${CMAKE_SOURCE_DIR}/extension/lib"
+    FILES ${CMAKE_SOURCE_DIR}/extension/lib/ai_quota_probe.py
+)
+
 target_include_directories(linux-island-ui PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/core

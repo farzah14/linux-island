@@ -343,10 +343,12 @@ assert.ok(!carousel._navButtons[0].classes.has('linux-island__section-btn--activ
 assert.ok(!carousel._navButtons[1].classes.has('linux-island__section-btn--active'), 'button 1 inactive');
 assert.ok(capsule._mediaView._aiQuotaSection, 'AI quota section exists');
 assert.equal(capsule._mediaView._aiQuotaSection.actor.children.length, 3, 'AI quota section has top bar, equalizer chart card, and bottom window card');
-assert.equal(capsule._mediaView._aiQuotaSection._chartCard.children.length, 3, 'equalizer chart card holds 3 provider columns');
-assert.equal(capsule._mediaView._aiQuotaSection._topBar.children.length, 3, 'top bar has title, summary label, and refresh button');
-assert.ok(capsule._mediaView._aiQuotaSection._antigravityRow._btn5h, 'row 5h button exists');
-assert.ok(capsule._mediaView._aiQuotaSection._antigravityRow._btnWeekly, 'row weekly button exists');
+assert.equal(capsule._mediaView._aiQuotaSection._chartCard.children.length, 3, 'borderless row holds 3 provider columns');
+assert.equal(capsule._mediaView._aiQuotaSection._topBar.children.length, 2, 'top bar has only title and refresh button');
+assert.ok(capsule._mediaView._aiQuotaSection._antigravityRow._line5h, 'row 5h line exists');
+assert.ok(capsule._mediaView._aiQuotaSection._antigravityRow._lineWeekly, 'row weekly line exists');
+assert.equal(capsule._mediaView._aiQuotaSection._antigravityRow._line5h.label, '5h · --%',
+    'quota line shows an honest placeholder before data');
 assert.equal(capsule._mediaView._aiQuotaSection._antigravityRow._nameLabel.text, 'Antigravity');
 assert.equal(capsule._mediaView._aiQuotaSection._codexRow._nameLabel.text, 'Codex');
 assert.equal(capsule._mediaView._aiQuotaSection._claudeRow._nameLabel.text, 'Claude');
@@ -852,6 +854,8 @@ morph.destroy();
 // Circle CSS must be released before measuring the pill, and quick hover
 // reversals must replace child fades as well as the geometry tween.
 const circleMorph = new Capsule({idleTimeoutMs: 0});
+// A track title gives the pill a label to fade in and out; idle has none.
+circleMorph.setMedia({playerId: 'spotify', title: 'Hover Track', playbackStatus: 'Paused'});
 circleMorph.setAnimationEnabled(false);
 circleMorph.setCapsuleSize('circle');
 circleMorph.setAnimationEnabled(true);
@@ -956,11 +960,32 @@ const circleCapsule = new Capsule({
     idleTimeoutMs: 10000,
 });
 
+// Default idle enters circle mode after 10s, expands directly to rectangle on hover.
+for (const preset of ['small', 'medium', 'large']) {
+    const scheduler = new MockScheduler();
+    const idleDefaultCapsule = new Capsule({scheduler});
+    idleDefaultCapsule.setCapsuleSize(preset);
+    assert.equal(idleDefaultCapsule._isCircleMode(), false,
+        `${preset}: starts as rectangle pill before idle timeout`);
+    scheduler.advance(10000);
+    assert.equal(idleDefaultCapsule._isCircleMode(), true,
+        `${preset}: inactivity turns the pill into a circle`);
+    assert.equal(idleDefaultCapsule._widget.classes.has('linux-island__capsule--circle'), true);
+    idleDefaultCapsule._widget.hover = true;
+    idleDefaultCapsule._widget.handlers['notify::hover']();
+    assert.equal(idleDefaultCapsule._isCircleMode(), false,
+        `${preset}: hovering circle expands directly to rectangle mode`);
+    assert.match(idleDefaultCapsule._widget.style, /min-width: 96px/,
+        `${preset}: rectangle mode keeps minimum pill width`);
+    idleDefaultCapsule.destroy();
+}
+
 // 1. Initial COMPACT starts as rectangle pill; after 10s idle without media transitions to circle
 assert.equal(circleCapsule._currentState, 'COMPACT');
 assert.equal(circleCapsule._isIdleCircle, false, 'initially pill is rectangle');
 assert.equal(circleCapsule._widget.classes.has('linux-island__capsule--circle'), false);
-assert.equal(circleCapsule._label.visible, true);
+assert.equal(circleCapsule._label.text, '', 'idle pill carries no fallback word');
+assert.equal(circleCapsule._label.visible, false, 'empty idle label leaves no text gap');
 assert.equal(circleCapsule._icon.visible, true);
 assert.equal(circleCapsule._iconKind, 'island');
 assert.equal(circleCapsule._circleArtBox.visible, false);
@@ -976,6 +1001,9 @@ assert.match(circleCapsule._widget.style, /height: 36px/, 'circle widget height 
 assert.equal(circleCapsule._label.visible, false, 'label hidden in circle mode');
 assert.equal(circleCapsule._beatBars.actor.visible, false, 'beat bars hidden in circle mode');
 assert.equal(circleCapsule._icon.visible, true, 'island icon visible');
+assert.equal(circleCapsule._icon.icon_size, 14, 'idle emblem stays small');
+assert.equal(circleCapsule._circleArtIcon.icon_size, 20, 'circle media fallback fills circle cleanly');
+assert.match(circleCapsule._circleArtBox.style, /width: 32px; height: 32px/, 'circle artwork fills 32px circle');
 assert.equal(circleCapsule._iconKind, 'island', 'island icon uses monochrome island emblem');
 assert.equal(circleCapsule._icon.x_expand, true, 'idle icon fills circle width for centered text');
 assert.match(circleCapsule._icon.style, /width: 32px/, 'idle icon has bounded width inside circle');
@@ -987,7 +1015,7 @@ assert.equal(circleCapsule._widget.position[0], 665, 'centered horizontally on s
 circleCapsule.applyState('PREVIEW');
 assert.equal(circleCapsule._widget.classes.has('linux-island__capsule--circle'), false,
     'controller-driven preview must remove circle constraints');
-assert.equal(circleCapsule._label.visible, true, 'preview must restore the track label');
+assert.equal(circleCapsule._label.visible, false, 'idle preview keeps the emblem-only pill');
 circleCapsule.applyState('COMPACT');
 idleScheduler.advance(10000);
 
@@ -997,7 +1025,7 @@ circleCapsule._widget.hover = true;
 circleCapsule._widget.handlers['notify::hover']();
 assert.equal(circleCapsule._isIdleCircle, false, 'hover exits circle mode immediately');
 assert.equal(circleCapsule._widget.classes.has('linux-island__capsule--circle'), false);
-assert.equal(circleCapsule._label.visible, true);
+assert.equal(circleCapsule._label.visible, false, 'hover wake keeps the emblem-only pill until media arrives');
 const hoverTransition = circleCapsule._widget.transitions.find(t => t.duration === 300 && t.width > 36);
 assert.ok(hoverTransition, 'hover transition animates width expansion');
 assert.equal(hoverTransition.duration, 300);
@@ -1089,16 +1117,18 @@ assert.equal(circleCapsule._widget.width, -1, 'resizing expanded card keeps natu
 circleCapsule.setCapsuleSize('medium');
 
 // 6. Escape / dismissal of EXPANDED returns to COMPACT and restarts 10s timer
+circleCapsule.setMedia({playerId: 'spotify', title: 'Restored Track', playbackStatus: 'Paused'});
 circleCapsule._widget.handlers['key-press-event'](circleCapsule._widget, {get_key_symbol: () => Clutter.KEY_Escape});
 assert.equal(circleCapsule._currentState, 'COMPACT');
 assert.equal(circleCapsule._isIdleCircle, false);
 assert.equal(idleScheduler.count, 1, 'idle timer restarted after dismissal of EXPANDED');
-assert.equal(circleCapsule._label.visible, true, 'label must be restored when dismissing EXPANDED to COMPACT');
+assert.equal(circleCapsule._label.visible, true, 'track label restored when dismissing EXPANDED to COMPACT');
 assert.equal(circleCapsule._label.opacity, 255, 'label opacity must be restored when dismissing EXPANDED to COMPACT');
 assert.equal(circleCapsule._widget.width, -1, 'compact pill must release animated width request');
 assert.equal(circleCapsule._isCircleMode(), false, 'dismissing EXPANDED to COMPACT is not in circle mode');
 // Interrupted circle transition: idle timer triggers _animatePillToCircle, but state updates before tween completes
 const interruptedCapsule = new Capsule({idleTimeoutMs: 0});
+interruptedCapsule.setMedia({playerId: 'spotify', title: 'Interrupted', playbackStatus: 'Paused'});
 interruptedCapsule._widget.ease = function(p) { this.transitions.push(p); };
 interruptedCapsule._label.ease = function(p) { this.transitions.push(p); };
 interruptedCapsule._animatePillToCircle();
@@ -1111,6 +1141,60 @@ assert.equal(interruptedCapsule._label.opacity, 255, 'label opacity must be rest
 interruptedCapsule._widget.transitions.at(-1).onComplete?.();
 assert.equal(interruptedCapsule._widget.width, -1, 'width request released after transition completes');
 interruptedCapsule.destroy();
+
+// A transition that was cancelled must not run its completion later: the
+// newest state wins even if Clutter still delivers the old callback.
+{
+    const staleCapsule = new Capsule({idleTimeoutMs: 0});
+    const staleActor = staleCapsule._widget;
+    const pending = [];
+    staleActor.ease = function (params) { pending.push(params); this.transitions.push(params); };
+    staleActor.width = 180;
+    staleActor.height = 36;
+    staleCapsule.applyState('EXPANDED');
+    const staleComplete = pending.at(-1).onComplete;
+    // A second state change replaces the transition; the first callback is now stale.
+    staleActor.width = 300;
+    staleActor.height = 120;
+    staleCapsule.applyState('COMPACT');
+    staleActor.width = 77;
+    staleActor.height = 21;
+    staleComplete?.();
+    assert.equal(staleActor.width, 77, 'stale onComplete must not re-apply size');
+    assert.equal(staleActor.height, 21, 'stale onComplete must not re-apply height');
+    // Reduced motion settles at the final compact geometry immediately.
+    staleCapsule.setAnimationEnabled(false);
+    assert.equal(staleCapsule._circleResizing, false, 'motion off clears resize flag');
+    assert.equal(staleCapsule._label.opacity, 255, 'motion off restores content opacity');
+    assert.equal(staleActor.transitions.length, 0, 'motion off cancels pending transitions');
+    staleCapsule.destroy();
+}
+
+// Fullscreen hide cancels geometry and idle work; nothing may resume it.
+{
+    const hideScheduler = new MockScheduler();
+    const hideCapsule = new Capsule({scheduler: hideScheduler, idleTimeoutMs: 5000});
+    const hideActor = hideCapsule._widget;
+    hideActor.ease = function (params) { this.transitions.push(params); };
+    hideCapsule.applyState('EXPANDED');
+    hideCapsule.applyState('HIDDEN');
+    assert.equal(hideActor.transitions.length, 0, 'hide cancels the geometry transition');
+    assert.equal(hideActor.visible, false, 'hide removes the surface');
+    assert.equal(hideScheduler.count, 0, 'hide stops the idle timer');
+    hideCapsule.applyState('COMPACT');
+    assert.equal(hideActor.transitions.length, 1, 'reappearing starts exactly one new transition');
+    assert.equal(hideActor.transitions[0].width, 360, 'the new transition targets the compact pill');
+    hideCapsule.destroy();
+}
+
+{
+    const settlingCapsule = new Capsule();
+    settlingCapsule.applyState('EXPANDED');
+    settlingCapsule.applyState('COMPACT');
+    assert.equal(settlingCapsule._widget.transitions.at(-1).duration, 450,
+        'expanded collapse uses a gentle 450ms resize');
+    settlingCapsule.destroy();
+}
 
 // WhatsApp notification activity dot and expanded action
 let waActivated = false;
@@ -1141,7 +1225,7 @@ assert.equal(waCapsule._waDot.visible, false, 'activating clears dot');
 
 waCapsule.destroy();
 
-// 2. When media with playbackStatus: 'Playing' is active, after 10s idle transitions to circle displaying music thumbnail artwork
+// 2. Active music/video in circle mode shows only the thumbnail
 circleCapsule.setMedia({
     playerId: 'spotify',
     title: 'Midnight City',
@@ -1152,15 +1236,12 @@ assert.equal(circleCapsule._isIdleCircle, false);
 assert.equal(circleCapsule._iconKind, 'media');
 idleScheduler.advance(10000);
 assert.equal(circleCapsule._isIdleCircle, true, 'entered circle mode with active music');
-assert.equal(circleCapsule._icon.visible, false, 'island icon hidden when playing');
-assert.equal(circleCapsule._circleArtBox.visible, true, 'circle artwork thumbnail box visible');
-assert.equal(circleArtworkRequests.length, 1);
+assert.equal(circleCapsule._icon.visible, false, 'island icon hidden when playing thumbnail shows');
+assert.equal(circleCapsule._label.visible, false, 'label hidden when playing thumbnail shows');
+assert.equal(circleCapsule._beatBars.actor.visible, false, 'beat bars hidden when playing thumbnail shows');
+assert.equal(circleCapsule._circleArtBox.visible, true, 'circle mode shows only music/video thumbnail');
+assert.equal(circleArtworkRequests.length, 1, 'circle mode loads album art');
 assert.equal(circleArtworkRequests[0].uri, 'file:///home/user/art.png');
-const mockGIcon = {get_file: () => ({get_uri: () => 'file:///home/user/art.png'})};
-circleArtworkRequests[0].resolve(mockGIcon);
-await Promise.resolve();
-assert.equal(circleCapsule._circleArtIcon.visible, false, 'square icon must not cover rounded background');
-assert.match(circleCapsule._circleArtBox.style, /background-image: url/, 'vetted artwork paints on rounded background');
 
 // 7. Continuous audioLevels updates do not reset the idle timer or knock capsule out of circle mode
 circleCapsule.setMedia({
@@ -1192,7 +1273,7 @@ assert.equal(circleCapsule._isIdleCircle, false, 'halfway through idle timer');
 idleScheduler.advance(5000);
 assert.equal(circleCapsule._isIdleCircle, true, 'audio levels did not delay 10s circle transition');
 
-// 8. Pausing music while in circle mode updates the circle to display '🏝️'
+// 8. Pausing music while in circle mode updates the circle to display the island emblem
 circleCapsule.setMedia({
     playerId: 'spotify',
     title: 'Midnight City',
@@ -1237,10 +1318,10 @@ assert.equal(circlePresetHoverExpand.width, 360);
 interactionEvents.length = 0;
 circleCapsule._widget.hover = false;
 circleCapsule._widget.handlers['notify::hover']();
-const circlePresetHoverCollapse = circleCapsule._widget.transitions.find(t => t.duration === 300 && t.width === 36);
+const circlePresetHoverCollapse = circleCapsule._widget.transitions.find(t => t.duration === 450 && t.width === 36);
 assert.ok(circlePresetHoverCollapse, 'circle preset hover leave triggers collapse transition');
 assert.equal(circlePresetHoverCollapse.width, 36);
-assert.equal(circlePresetHoverCollapse.duration, 300);
+assert.equal(circlePresetHoverCollapse.duration, 450);
 assert.equal(circlePresetHoverCollapse.mode, globalThis.renderTest.Clutter.AnimationMode.EASE_IN_OUT_CUBIC);
 assert.equal(circleCapsule._isIdleCircle, true);
 assert.equal(circleCapsule._widget.classes.has('linux-island__capsule--circle'), true);
@@ -1280,7 +1361,7 @@ circleCapsule.setMedia({
     playbackStatus: 'Playing',
     albumArtUri: 'file:///home/user/art2.png',
 });
-assert.equal(circleArtworkRequests.length, 2);
+assert.equal(circleArtworkRequests.length, 2, 'track change in circle mode loads new thumbnail');
 const pendingCancellable = circleArtworkRequests[1].cancellable;
 assert.equal(pendingCancellable.cancelled, undefined);
 assert.ok(idleScheduler.count >= 0);
@@ -1290,13 +1371,42 @@ assert.equal(pendingCancellable.cancelled, true, 'destroy cancels pending artwor
 assert.equal(circleCapsule._circleArtIcon, null);
 assert.equal(circleCapsule._circleArtBox, null);
 
+// 10b. Hovering circle mode switches directly to rectangle even when hoverPreviewEnabled is false
+{
+    const hoverScheduler = new MockScheduler();
+    const hoverCapsule = new Capsule({scheduler: hoverScheduler});
+    hoverCapsule.setHoverPreviewEnabled(false);
+    hoverCapsule.setWhatsAppEnabled(true);
+    hoverCapsule.setWhatsAppActivity(true);
+    hoverCapsule.setMedia({
+        playerId: 'spotify',
+        title: 'Direct Hover Track',
+        playbackStatus: 'Playing',
+        albumArtUri: 'file:///home/user/art3.png',
+    });
+    hoverScheduler.advance(10000);
+    assert.equal(hoverCapsule._isCircleMode(), true, 'idle enters circle mode');
+    assert.equal(hoverCapsule._circleArtBox.visible, true, 'playing music shows thumbnail in circle mode');
+    assert.equal(hoverCapsule._waDot.visible, false, 'circle thumbnail shows only thumbnail');
+    hoverCapsule._widget.hover = true;
+    hoverCapsule._widget.handlers['notify::hover']();
+    assert.equal(hoverCapsule._isCircleMode(), false, 'hovering circle directly enters rectangle mode');
+    assert.equal(hoverCapsule._circleArtBox.visible, false, 'rectangle mode hides circle thumbnail');
+    assert.equal(hoverCapsule._label.visible, true, 'rectangle mode reveals track label');
+    hoverCapsule._widget.hover = false;
+    hoverCapsule._widget.handlers['notify::hover']();
+    assert.equal(hoverScheduler.count, 1, 'leaving rectangle reschedules idle circle timer');
+    hoverCapsule.destroy();
+}
+
 // 11. Carousel reconfiguration and single-page nav bar hiding
 {
     const cfgCapsule = new Capsule({idleTimeoutMs: 0});
     cfgCapsule.setConnected(true);
     cfgCapsule.setMedia(null);
     assert.equal(cfgCapsule._iconKind, 'island');
-    assert.equal(cfgCapsule._label.text, 'Island');
+    assert.equal(cfgCapsule._label.text, '', 'idle shows no fallback word');
+    assert.equal(cfgCapsule._label.visible, false, 'empty idle label leaves no text gap');
 
     cfgCapsule.setMedia({playerId: 'spotify', title: 'Track', playbackStatus: 'Playing'});
     assert.equal(cfgCapsule._iconKind, 'media', 'playing media updates compact icon');

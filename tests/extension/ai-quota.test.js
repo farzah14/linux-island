@@ -208,6 +208,7 @@ const NOW = 1793169738000;
     // Antigravity checks
     assertEqual(snap.antigravity.connected, true);
     assertEqual(snap.antigravity.remainingPercent, 78, 'Antigravity bottleneck remainingPercent is 78');
+    assertEqual(snap.antigravity.weeklyWindow, '7d', 'weekly Antigravity window is labelled 7d');
     assertEqual(snap.antigravity.primaryText, '78% left');
     assert(snap.antigravity.detailText.includes('5h 100%'), 'includes 5h window');
     assert(snap.antigravity.detailText.includes('7d 78%'), 'includes 7d window');
@@ -218,6 +219,7 @@ const NOW = 1793169738000;
     // Codex checks
     assertEqual(snap.codex.connected, true);
     assertEqual(snap.codex.remainingPercent, 70, 'Codex bottleneck remainingPercent is 70');
+    assertEqual(snap.codex.weeklyWindow, '30d', 'monthly Codex window is labelled 30d');
     assertEqual(snap.codex.primaryText, '70% left');
     assert(snap.codex.detailText.includes('5h 100%'), 'includes 5h window');
     assert(snap.codex.detailText.includes('7d 73%'), 'includes 7d window');
@@ -381,13 +383,23 @@ const NOW = 1793169738000;
         source
     ).toString('base64')}`);
 
-    const { AiQuotaProviderRow, AiQuotaSection } = module;
+    const { AiQuotaProviderRow, AiQuotaSection, formatQuotaLine } = module;
+
+    // Both numbers are visible before any interaction; no bars or period pills.
+    assertEqual(formatQuotaLine('5h', {remainingPercent: 37}, true), '5h · 37% left');
+    assertEqual(formatQuotaLine('7d', {remainingPercent: 0}, true), '7d · 0% left', '0% is a valid reading');
+    assertEqual(formatQuotaLine('5h', null, true), '5h · --%', 'missing window reads --%');
+    assertEqual(formatQuotaLine('5h', {remainingPercent: 90}, false), '5h · --%', 'offline reads --%');
 
     // Test row
     const row = new AiQuotaProviderRow({ id: 'antigravity', label: 'Antigravity' });
     assert(row.actor, 'row actor created');
+    assertEqual(row._line5h.style, 'font-size: 11px;', '5h percentage is readable');
+    assertEqual(row._lineWeekly.style, 'font-size: 11px;', 'weekly percentage is readable');
     row.setWidth(280);
     assertEqual(row.actor.width, 280);
+    assertEqual(row._line5h.label, '5h · --%', 'row starts with an honest placeholder');
+    assertEqual(row._lineWeekly.label, '7d · --%');
 
     row.update({
         connected: true,
@@ -401,24 +413,37 @@ const NOW = 1793169738000;
         detailText: '5h 100% · 7d 78%',
         altDetailText: 'Gemini 7d: 78% left',
     });
-    assertEqual(row._btn5h.label, '5h');
-    assertEqual(row._btnWeekly.label, '7d');
-    assert(row._quotaBars[0].style.includes('height: 34px'), 'full quota fills the equalizer bar');
-    assert(row._quotaBars[1].style.includes('height: 27px'), 'weekly quota is proportional');
-    assert(row._detailLabel.text.includes('4h 15m'), '5h detail includes reset countdown');
+    assertEqual(row._line5h.label, '5h · 100% left', '5h number visible without interaction');
+    assertEqual(row._lineWeekly.label, '7d · 78% left', 'weekly number visible without interaction');
+    assert(row.detailText.includes('4h 15m'), '5h detail includes reset countdown');
 
-    // Click weekly button on row
-    row._btnWeekly.handlers['clicked']();
+    // Selecting the weekly line opens the weekly reset detail.
+    row._lineWeekly.handlers['clicked']();
     assertEqual(row._activeMode, 'weekly');
-    assert(row._detailLabel.text.includes('3d 17h'), 'weekly detail includes weekly reset countdown');
-    assert(row._detailLabel.text.includes('Argon: 55%'), 'weekly detail includes Argon 7d percentage');
+    assert(row.detailText.includes('3d 17h'), 'weekly detail includes weekly reset countdown');
+    assert(row.detailText.includes('Argon: 55%'), 'weekly detail includes Argon 7d percentage');
 
-    // Click 5h button on row
-    row._btn5h.handlers['clicked']();
+    // Selecting the 5h line restores the 5h detail.
+    row._line5h.handlers['clicked']();
     assertEqual(row._activeMode, '5h');
-    assert(row._detailLabel.text.includes('4h 15m'), '5h detail restored');
+    assert(row.detailText.includes('4h 15m'), '5h detail restored');
+
+    // Offline: both lines show --% instead of a stale percentage.
     row.update({connected: false, windows: [{window: '5h', remainingPercent: 100}]});
-    assert(row._quotaBars[0].style.includes('height: 0px'), 'offline quota does not show stale fill');
+    assertEqual(row._line5h.label, '5h · --%', 'offline 5h line reads --%');
+    assertEqual(row._lineWeekly.label, '7d · --%', 'offline weekly line reads --%');
+
+    // 0% stays a real number; a missing window stays --%.
+    row.update({connected: true, has5h: true, has7d: false,
+        windows: [{window: '5h', remainingPercent: 0, usedPercent: 100}]});
+    assertEqual(row._line5h.label, '5h · 0% left', '0% remains visible');
+    assertEqual(row._lineWeekly.label, '7d · --%', 'missing weekly window reads --%');
+
+    // Monthly windows are labelled 30d.
+    row.update({connected: true, has5h: false, has7d: true,
+        windows: [{window: '30d', remainingPercent: 62, usedPercent: 38}]});
+    assertEqual(row._lineWeekly.label, '30d · 62% left', 'monthly window labelled 30d');
+    assertEqual(row._line5h.label, '5h · --%', 'missing 5h window reads --%');
     row.destroy();
     assert(row.actor === null, 'row destroyed');
 
@@ -440,16 +465,21 @@ const NOW = 1793169738000;
         scheduler: mockScheduler,
     });
     assert(section.actor, 'section actor created');
+    assertEqual(section._topBar.children.length, 2, 'header contains only title and refresh');
+    assertEqual(section._windowCard.children[0].children.length, 1, 'footer contains only reset detail');
     assertEqual(section.actor.children.length, 3, 'section has top bar, equalizer chart card, and bottom window card');
-    assertEqual(section._chartCard.children.length, 3, 'equalizer chart card holds 3 provider columns');
-    assertEqual(section._topBar.children.length, 3, 'top bar has title, summary readout, and refresh button');
+    assertEqual(section._chartCard.children.length, 3, 'provider row holds 3 borderless columns');
     assert(section._refreshBtn, 'section has manual refresh button');
     assertEqual(section._claudeRow._label, 'Claude', 'Claude row label is Claude');
+    assert(!section._chartCard.classes?.has?.('linux-island__quota-card'),
+        'provider row is not a card');
+    assert(!section._windowCard.classes?.has?.('linux-island__quota-window-card'),
+        'reset detail is not a card');
 
-    // Only selected provider has active pill highlight
-    assert(section._antigravityRow._btn5h.has_style_class_name('linux-island__quota-pill-btn--active'), 'selected provider has active pill');
-    assert(!section._codexRow._btn5h.has_style_class_name('linux-island__quota-pill-btn--active'), 'unselected codex has no active pill');
-    assert(!section._claudeRow._btn5h.has_style_class_name('linux-island__quota-pill-btn--active'), 'unselected claude has no active pill');
+    // Only the selected provider highlights the chosen window line.
+    assert(section._antigravityRow._line5h.has_style_class_name('linux-island__quota-window-line--active'), 'selected provider highlights 5h');
+    assert(!section._codexRow._line5h.has_style_class_name('linux-island__quota-window-line--active'), 'unselected codex has no highlight');
+    assert(!section._claudeRow._line5h.has_style_class_name('linux-island__quota-window-line--active'), 'unselected claude has no highlight');
 
     // Test Claude (AGY) dynamic naming
     section._claudeRow.update({
@@ -588,12 +618,13 @@ const NOW = 1793169738000;
     };
 
     const store = new Map();
+    const meta = { agyFetchedAt: NOW };
     // Override at class level: the constructor hydrates from cache, so the
     // double must be in place before construction.
     class CachedCollector extends AiQuotaCollector {
         _readProbeCache() {
             const value = store.get('probe');
-            return value ? { raw: value, savedAt: NOW } : null;
+            return value ? { raw: value, savedAt: NOW, agyFetchedAt: meta.agyFetchedAt } : null;
         }
         _writeProbeCache(value) {
             store.set('probe', value);
@@ -630,17 +661,181 @@ const NOW = 1793169738000;
     }
     const stale = new StaleCollector({ now: () => NOW, cachePath: '/tmp/linux-island-test-cache/probe.json' });
     assertEqual(stale.lastSnapshot.antigravity.connected, false, 'expired cache is not used');
+
+    // Antigravity freshness follows the successful fetch, not the write time.
+    // A cache written by a later failed probe must not extend its age.
+    meta.agyFetchedAt = NOW - 31 * 60 * 1000;
+    const oldAgy = makeCollector();
+    assertEqual(oldAgy.lastSnapshot.antigravity.connected, false,
+        'Antigravity cache older than the TTL is dropped even when the file is fresh');
+
+    // Legacy cache files carry no Antigravity timestamp: unprovable, so ignored.
+    meta.agyFetchedAt = 0;
+    const legacy = makeCollector();
+    assertEqual(legacy.lastSnapshot.antigravity.connected, false,
+        'legacy Antigravity cache without a fetch timestamp is ignored');
+}
+
+// 11b. OMP Antigravity reports are undated cache data, never a live fetch
+{
+    const ompOnlyRaw = {
+        ompCache: [{
+            value: {
+                provider: 'google-antigravity',
+                cacheOnly: true,
+                limits: [{ id: 'gemini-5h', window: { durationMs: 18000000 }, amount: { remainingFraction: 0.33 } }],
+            },
+        }],
+    };
+    const store = new Map();
+    const meta = { agyFetchedAt: 0 };
+    class OmpCollector extends AiQuotaCollector {
+        _readProbeCache() {
+            const v = store.get('probe');
+            return v ? { raw: v, savedAt: NOW, agyFetchedAt: meta.agyFetchedAt } : null;
+        }
+        _writeProbeCache(v) {
+            store.set('probe', v);
+        }
+    }
+    const col = new OmpCollector({ now: () => NOW, cachePath: '/tmp/linux-island-test-cache/omp.json' });
+    col._probeRunner = () => ompOnlyRaw;
+    await col.refreshAsync();
+    assertEqual(col._lastAgyAt, 0,
+        'an undated OMP report must not set the Antigravity fetch timestamp');
+    assertEqual(col.lastSnapshot.antigravity.connected, false,
+        'an undated OMP report never enters a snapshot');
+    assertEqual(store.get('probe').ompCache.length, 0,
+        'the undated row is not persisted either');
+
+    // A real fetch does set the stamp, so the distinction is meaningful.
+    const liveRaw = {
+        ompCache: [{
+            value: {
+                provider: 'google-antigravity',
+                limits: [{ id: 'gemini-5h', window: { durationMs: 18000000 }, amount: { remainingFraction: 0.5 } }],
+            },
+        }],
+    };
+    col._probeRunner = () => liveRaw;
+    await col.refreshAsync();
+    assertEqual(col._lastAgyAt, NOW, 'a real fetch sets the fetch timestamp');
+
+    // A later transient failure with only the OMP row still cannot claim fresh:
+    // the stamp ages from the real fetch, and the OMP row is never promoted.
+    meta.agyFetchedAt = NOW - 31 * 60 * 1000;
+    const cold = new OmpCollector({ now: () => NOW, cachePath: '/tmp/linux-island-test-cache/omp.json' });
+    assertEqual(cold.lastSnapshot.antigravity.connected, false,
+        'an OMP-only cache does not hydrate as Antigravity quota');
+}
+
+// 11c. Undated OMP rows cannot override verified quota or outlive the TTL
+{
+    // parseOmpUsageCache is the shared entry point: a flagged row must be
+    // invisible there too, not merely ignored by the collector.
+    const parsed = parseOmpUsageCache([{
+        value: {
+            provider: 'google-antigravity',
+            cacheOnly: true,
+            limits: [{ id: 'gemini-5h', window: { durationMs: 18000000 }, amount: { remainingFraction: 0.05 } }],
+        },
+    }], NOW);
+    assertEqual(parsed.antigravity.geminiLimits.length, 0,
+        'an undated Antigravity row is excluded from parsing');
+
+    const verifiedRaw = {
+        ompCache: [{
+            value: {
+                provider: 'google-antigravity',
+                limits: [{ id: 'gemini-5h', window: { durationMs: 18000000 }, amount: { remainingFraction: 0.42 } }],
+            },
+        }],
+    };
+    const undatedOmp = {
+        ompCache: [{
+            value: {
+                provider: 'google-antigravity',
+                cacheOnly: true,
+                limits: [{ id: 'gemini-5h', window: { durationMs: 18000000 }, amount: { remainingFraction: 0.05 } }],
+            },
+        }],
+    };
+    const store = new Map();
+    const meta = { agyFetchedAt: 0 };
+    class ReviewCollector extends AiQuotaCollector {
+        _readProbeCache() {
+            const v = store.get('probe');
+            return v ? { raw: v, savedAt: meta.savedAt || 0, agyFetchedAt: meta.agyFetchedAt } : null;
+        }
+        _writeProbeCache(v) {
+            store.set('probe', v);
+            meta.savedAt = this._now();
+            meta.agyFetchedAt = this._lastAgyAt;
+        }
+    }
+
+    let clock = NOW;
+    const col = new ReviewCollector({ now: () => clock, cachePath: '/tmp/linux-island-test-cache/review.json' });
+    col._probeRunner = () => verifiedRaw;
+    await col.refreshAsync();
+    assertEqual(col.lastSnapshot.antigravity.remainingPercent, 42, 'verified quota is 42%');
+
+    // Reproduced: network failure plus an undated 5% OMP report became 5%.
+    clock = NOW + 60 * 1000;
+    col._probeRunner = () => ({ ...undatedOmp, errors: { antigravity: 'network' } });
+    await col.refreshAsync();
+    assertEqual(col.lastSnapshot.antigravity.connected, true,
+        'a transient failure keeps the verified reading');
+    assertEqual(col.lastSnapshot.antigravity.remainingPercent, 42,
+        'the undated 5% row must not replace verified 42%');
+    assertEqual(col.lastSnapshot.antigravity.cached, true, 'the kept reading is marked cached');
+
+    // Reproduced: after 31 minutes it still showed the stale percentage.
+    clock = NOW + 31 * 60 * 1000;
+    col._probeRunner = () => ({ ...undatedOmp, errors: { antigravity: 'network' } });
+    await col.refreshAsync();
+    assertEqual(col.lastSnapshot.antigravity.connected, false,
+        'past the TTL the failure is shown, not old quota');
+    assertEqual(col.lastSnapshot.antigravity.primaryText, 'Unreachable');
+    assertEqual(col.lastSnapshot.antigravity.detailText, 'Network error · retrying');
+
+    // A cold start past the TTL must not resurrect it either.
+    const cold = new ReviewCollector({ now: () => NOW + 31 * 60 * 1000,
+        cachePath: '/tmp/linux-island-test-cache/review.json' });
+    assertEqual(cold.lastSnapshot.antigravity.connected, false,
+        'an expired cache does not hydrate stale Antigravity quota');
 }
 
 // 12. Antigravity error classification & transient network cache preservation
 {
+    // Legacy cache entries still classify as a reauthentication failure.
     const expiredSnap = buildAiQuotaSnapshot({
         errors: { antigravity: 'token_expired' },
     }, NOW);
     assertEqual(expiredSnap.antigravity.connected, false);
-    assertEqual(expiredSnap.antigravity.primaryText, 'Session expired');
-    assertEqual(expiredSnap.antigravity.detailText, 'Token expired · open CLI or refresh');
+    assertEqual(expiredSnap.antigravity.primaryText, 'Sign in again');
+    assertEqual(expiredSnap.antigravity.detailText, 'Check OAuth setup or sign in again');
     assertEqual(expiredSnap.antigravity.error, 'token_expired');
+
+    const errorCases = [
+        ['oauth_config_missing', 'Setup needed', 'Set up Antigravity quota sync'],
+        ['oauth_client_invalid', 'Setup invalid', 'Check Antigravity OAuth setup'],
+        ['reauth_required', 'Sign in again', 'Check OAuth setup or sign in again'],
+        ['keyring_locked', 'Keyring locked', 'Unlock keyring to sync'],
+        ['keyring_unavailable', 'Unavailable', 'Credential service unavailable'],
+        ['forbidden', 'Access denied', 'Quota access denied'],
+        ['rate_limited', 'Rate limited', 'Too many requests · retry later'],
+        ['network', 'Unreachable', 'Network error · retrying'],
+        ['service_unavailable', 'Unavailable', 'Quota service unavailable'],
+        ['invalid_response', 'Unavailable', 'Quota response unavailable'],
+    ];
+    for (const [code, primaryText, detailText] of errorCases) {
+        const snap = buildAiQuotaSnapshot({ errors: { antigravity: code } }, NOW);
+        assertEqual(snap.antigravity.connected, false, `${code} is not connected`);
+        assertEqual(snap.antigravity.primaryText, primaryText, `${code} primary text`);
+        assertEqual(snap.antigravity.detailText, detailText, `${code} detail text`);
+        assertEqual(snap.antigravity.error, code, `${code} error code is preserved`);
+    }
 
     const netSnap = buildAiQuotaSnapshot({
         errors: { antigravity: 'network' },
@@ -679,11 +874,37 @@ const NOW = 1793169738000;
     assertEqual(col.lastSnapshot.antigravity.connected, true, 'network error preserves cached Antigravity');
     assertEqual(col.lastSnapshot.antigravity.remainingPercent, 88);
 
-    // Auth expiry is NOT hidden behind stale cache
-    col._probeRunner = () => ({ ompCache: [], errors: { antigravity: 'token_expired' } });
+    // Every terminal failure clears stale Antigravity data.
+    for (const code of ['token_expired', 'oauth_config_missing', 'reauth_required', 'forbidden']) {
+        col._probeRunner = () => ({ ompCache: [], errors: { antigravity: code } });
+        await col.refreshAsync();
+        assertEqual(col.lastSnapshot.antigravity.connected, false, `${code} clears stale Antigravity`);
+        assertEqual(col.lastSnapshot.antigravity.error, code, `${code} stays visible`);
+    }
+
+    // A terminal error also wins over a stale OMP Antigravity row in the same
+    // probe result: old quota must not hide "sign in again".
+    col._probeRunner = () => ({
+        ompCache: [{
+            value: {
+                provider: 'google-antigravity',
+                limits: [{ id: 'gemini-5h', window: { durationMs: 18000000 }, amount: { remainingFraction: 0.9 } }],
+            },
+        }],
+        errors: { antigravity: 'reauth_required' },
+    });
     await col.refreshAsync();
-    assertEqual(col.lastSnapshot.antigravity.connected, false, 'token_expired clears stale Antigravity');
-    assertEqual(col.lastSnapshot.antigravity.primaryText, 'Session expired');
+    assertEqual(col.lastSnapshot.antigravity.connected, false,
+        'stale OMP Antigravity row does not override a terminal auth error');
+    assertEqual(col.lastSnapshot.antigravity.detailText, 'Check OAuth setup or sign in again');
+
+    // A transient failure may show the last good reading, marked cached.
+    col._probeRunner = () => goodRaw;
+    await col.refreshAsync();
+    col._probeRunner = () => ({ ompCache: [], errors: { antigravity: 'service_unavailable' } });
+    await col.refreshAsync();
+    assertEqual(col.lastSnapshot.antigravity.connected, true, '5xx keeps the last good reading');
+    assertEqual(col.lastSnapshot.antigravity.cached, true, 'preserved reading is marked cached');
 }
 
 console.log('PASS: AI quota parsers, multi-window remaining % calculations, fallback, and view lifecycle tests');

@@ -292,7 +292,9 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(400, &systemLayoutLoop, &QEventLoop::quit);
         systemLayoutLoop.exec();
         const QPointF actionBottom = actions->mapToItem(systemPage, QPointF(0, actions->height()));
-        if (metric->height() < 47.5 || actionBottom.y() > systemPage->height() + 0.5) {
+        // Borderless metric tiles are 36px tall now; the page must still show
+        // the whole 2x2 grid, disk bar and quick actions without clipping.
+        if (metric->height() < 35.5 || actionBottom.y() > systemPage->height() + 0.5) {
             std::cerr << "Smoke test error: System layout clips controls or has undersized cards: card="
                       << metric->height() << " actionsBottom=" << actionBottom.y()
                       << " pageHeight=" << systemPage->height() << std::endl;

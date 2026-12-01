@@ -58,6 +58,11 @@ add_executable(tst_ai_quota
     tst_ai_quota.cpp
     ${CMAKE_SOURCE_DIR}/island-ui/ai_quota_provider.cpp
 )
+qt_add_resources(tst_ai_quota "quota_probe"
+    PREFIX "/linux-island"
+    BASE "${CMAKE_SOURCE_DIR}/extension/lib"
+    FILES ${CMAKE_SOURCE_DIR}/extension/lib/ai_quota_probe.py
+)
 target_include_directories(tst_ai_quota PRIVATE ${CMAKE_SOURCE_DIR}/island-ui)
 target_link_libraries(tst_ai_quota PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME ai-quota COMMAND tst_ai_quota)

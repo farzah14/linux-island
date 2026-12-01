@@ -62,6 +62,7 @@ export class SystemMetricTile {
     }
 
     _build() {
+        // No card surface: label + value sit directly on the island.
         this.actor = new St.BoxLayout({
             vertical: true,
             style: 'spacing: 2px; height: 36px;',

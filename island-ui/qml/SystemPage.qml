@@ -17,69 +17,70 @@ Item {
     Component.onCompleted: systemMetrics.setPollingActive(shouldPoll)
     Component.onDestruction: systemMetrics.setPollingActive(false)
 
-    // Matches GNOME systemMetricTile.js: clean percentage-only 2x2 cards (no mini progress bars)
-    component MetricCard: Rectangle {
+    // Matches GNOME systemMetricTile.js: borderless 2x2 metrics, values only.
+    component MetricCard: ColumnLayout {
         objectName: "systemMetricCard"
         property string title: ""
         property string value: ""
         property color valueColor: IslandTheme.textPrimary
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 48
-        radius: 10
-        color: IslandTheme.surfaceRaised
-        border.width: 1
-        border.color: IslandTheme.borderSubtle
+        Layout.preferredHeight: 36
+        spacing: 1
 
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            anchors.topMargin: 5
-            anchors.bottomMargin: 5
-            spacing: 1
+        Text {
+            text: title
+            font.pixelSize: 9
+            font.weight: Font.DemiBold
+            color: IslandTheme.textTertiary
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
 
-            Text {
-                text: title
-                font.pixelSize: 9
-                font.weight: Font.DemiBold
-                color: IslandTheme.textTertiary
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-            }
-
-            Text {
-                text: value
-                font.pixelSize: 13
-                font.weight: Font.Bold
-                color: valueColor
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-            }
+        Text {
+            text: value
+            font.pixelSize: 13
+            font.weight: Font.Bold
+            color: valueColor
+            Layout.fillWidth: true
+            elide: Text.ElideRight
         }
     }
 
-    component QuickPill: Rectangle {
+    // Borderless quick action: emerald bold when active, hover recolour,
+    // keyboard focus underline.
+    component QuickPill: Item {
+        id: pillRoot
         property string label: ""
         property bool active: false
         signal triggered()
 
         Layout.fillWidth: true
         implicitHeight: 24
-        radius: 999
-        color: (pillMouse.containsMouse || active) ? IslandTheme.surfaceHover : IslandTheme.surfaceRaised
-        border.width: 1
-        border.color: active ? IslandTheme.accentPrimary : IslandTheme.borderSubtle
+        activeFocusOnTab: true
+
+        Keys.onReturnPressed: pillRoot.triggered()
+        Keys.onSpacePressed: pillRoot.triggered()
 
         Text {
             anchors.centerIn: parent
-            text: parent.label
+            text: pillRoot.label
             font.pixelSize: 10
-            font.weight: Font.DemiBold
-            color: parent.active
+            font.weight: pillRoot.active ? Font.Bold : Font.DemiBold
+            color: pillRoot.active
                 ? (pillMouse.containsMouse ? IslandTheme.accentHover : IslandTheme.accentPrimary)
                 : (pillMouse.containsMouse ? IslandTheme.textPrimary : IslandTheme.textSecondary)
             elide: Text.ElideRight
+        }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: Math.min(parent.width, 24)
+            height: 2
+            radius: 1
+            color: IslandTheme.borderFocus
+            visible: pillRoot.activeFocus
         }
 
         MouseArea {
@@ -87,7 +88,10 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: parent.triggered()
+            onClicked: {
+                pillRoot.forceActiveFocus();
+                pillRoot.triggered();
+            }
         }
     }
 

@@ -1,6 +1,7 @@
-// Detailed Single-Overview AI Quota UI for Linux Island FeatureCarousel
-// Renders clean, borderless rows with 5h and Weekly window toggle buttons for
-// Antigravity, OpenAI Codex, and Claude Code.
+// Single-overview AI Quota UI for Linux Island FeatureCarousel.
+// Three borderless provider columns, each showing icon, name and both quota
+// windows as always-visible lines ("5h · 37% left", "7d · 62% left").
+// Selecting a line opens that provider's reset detail below.
 
 import {AiQuotaCollector} from '../lib/aiQuota.js';
 
@@ -32,6 +33,21 @@ export function getProviderGIcon(id) {
     return null;
 }
 
+function clampPercent(value) {
+    return Math.round(Math.max(0, Math.min(100, Number(value) || 0)));
+}
+
+/** A quota line is always readable: unavailable windows read "--%". */
+export function formatQuotaLine(label, window, connected) {
+    const available = Boolean(connected && window && Number.isFinite(window.remainingPercent));
+    if (!available) return `${label} · --%`;
+    return `${label} · ${clampPercent(window.remainingPercent)}% left`;
+}
+
+function findWeeklyWindow(windows) {
+    return windows.find(w => w.window === '7d' || w.window === 'Weekly' || w.window === '30d') || null;
+}
+
 export class AiQuotaProviderRow {
     constructor({ id, label, iconName = 'applications-science-symbolic' } = {}) {
         this._id = id;
@@ -41,14 +57,15 @@ export class AiQuotaProviderRow {
         this._activeMode = '5h'; // '5h' or 'weekly'
         this._selected = false;
         this._state = null;
+        this._detailText = '';
 
         this.actor = null;
         this._headerBox = null;
         this._icon = null;
         this._nameLabel = null;
-        this._btn5h = null;
-        this._btnWeekly = null;
-        this._detailLabel = null;
+        this._line5h = null;
+        this._lineWeekly = null;
+        this._weeklyLabel = '7d';
         this.onWindowSelected = null;
 
         if (St && Clutter) {
@@ -59,7 +76,7 @@ export class AiQuotaProviderRow {
     _build() {
         this.actor = new St.BoxLayout({
             vertical: true,
-            style: 'spacing: 3px;',
+            style: 'spacing: 2px;',
             style_class: 'linux-island__quota-row',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -70,38 +87,11 @@ export class AiQuotaProviderRow {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        // Vertical equalizer pair (5h + 7d bars, bottom-up fill).
-        const barsRow = new St.BoxLayout({
-            vertical: false,
-            style: 'spacing: 5px; height: 34px;',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._quotaBars = [];
-        for (let i = 0; i < 2; i++) {
-            const track = new St.BoxLayout({
-                vertical: true,
-                style_class: 'linux-island__timer-progress-track',
-                style: 'width: 8px; height: 34px; border-radius: 4px;',
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            const fill = new St.Widget({
-                style_class: 'linux-island__timer-progress-fill',
-                style: 'width: 8px; height: 0px; border-radius: 4px;',
-                y_align: Clutter.ActorAlign.END,
-            });
-            track.add_child(new St.Widget({y_expand: true}));
-            track.add_child(fill);
-            barsRow.add_child(track);
-            this._quotaBars.push(fill);
-        }
-        this.actor.add_child(barsRow);
-
         // Provider icon + label
         this._headerBox = new St.BoxLayout({
             vertical: false,
             style: 'spacing: 4px;',
-            x_align: Clutter.ActorAlign.CENTER,
+            x_align: Clutter.ActorAlign.START,
             y_align: Clutter.ActorAlign.CENTER,
         });
 
@@ -132,60 +122,41 @@ export class AiQuotaProviderRow {
         this._headerBox.add_child(this._nameLabel);
         this.actor.add_child(this._headerBox);
 
-        // Compact 5h / 7d pill toggles
-        const pillsRow = new St.BoxLayout({
-            vertical: false,
-            style: 'spacing: 3px;',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._btn5h = new St.Button({
-            label: '5h',
-            style: 'font-size: 9px; padding: 1px 6px;',
-            style_class: 'linux-island__quota-pill-btn linux-island__quota-action',
+        // Both windows stay visible; no bars or period pills.
+        this._line5h = new St.Button({
+            label: '5h · --%',
+            style: 'font-size: 11px;',
+            style_class: 'linux-island__quota-window-line linux-island__quota-action',
             can_focus: true,
+            x_align: Clutter.ActorAlign.START,
         });
-        this._btn5h.connect('clicked', () => {
+        this._line5h.connect('clicked', () => {
             this.setMode('5h');
             this.onWindowSelected?.(this._id, '5h', this._state);
         });
-        pillsRow.add_child(this._btn5h);
+        this.actor.add_child(this._line5h);
 
-        this._btnWeekly = new St.Button({
-            label: '7d',
-            style: 'font-size: 9px; padding: 1px 6px;',
-            style_class: 'linux-island__quota-pill-btn linux-island__quota-action',
+        this._lineWeekly = new St.Button({
+            label: '7d · --%',
+            style: 'font-size: 11px;',
+            style_class: 'linux-island__quota-window-line linux-island__quota-action',
             can_focus: true,
+            x_align: Clutter.ActorAlign.START,
         });
-        this._btnWeekly.connect('clicked', () => {
+        this._lineWeekly.connect('clicked', () => {
             this.setMode('weekly');
             this.onWindowSelected?.(this._id, 'weekly', this._state);
         });
-        pillsRow.add_child(this._btnWeekly);
-        this.actor.add_child(pillsRow);
-
-        this._detailLabel = new St.Label({
-            text: '',
-            visible: false,
-            style_class: 'linux-island__progress-time',
-        });
-        this.actor.add_child(this._detailLabel);
-        this._syncVisuals();
+        this.actor.add_child(this._lineWeekly);
     }
 
     _syncVisuals() {
-        if (this._quotaBars) {
-            const hi = this._selected ? 255 : 130;
-            const lo = this._selected ? 160 : 110;
-            this._quotaBars[0].opacity = this._activeMode === '5h' ? hi : lo;
-            this._quotaBars[1].opacity = this._activeMode === 'weekly' ? hi : lo;
-        }
         const active5h = this._selected && this._activeMode === '5h';
-        const activeWk = this._selected && this._activeMode === 'weekly';
-        if (active5h) this._btn5h?.add_style_class_name?.('linux-island__quota-pill-btn--active');
-        else this._btn5h?.remove_style_class_name?.('linux-island__quota-pill-btn--active');
-        if (activeWk) this._btnWeekly?.add_style_class_name?.('linux-island__quota-pill-btn--active');
-        else this._btnWeekly?.remove_style_class_name?.('linux-island__quota-pill-btn--active');
+        const activeWeekly = this._selected && this._activeMode === 'weekly';
+        if (active5h) this._line5h?.add_style_class_name?.('linux-island__quota-window-line--active');
+        else this._line5h?.remove_style_class_name?.('linux-island__quota-window-line--active');
+        if (activeWeekly) this._lineWeekly?.add_style_class_name?.('linux-island__quota-window-line--active');
+        else this._lineWeekly?.remove_style_class_name?.('linux-island__quota-window-line--active');
     }
 
     setSelected(selected) {
@@ -203,6 +174,7 @@ export class AiQuotaProviderRow {
         if (!this.actor || w <= 0) return;
         this.actor.width = w;
     }
+
     setLabel(label) {
         this._label = label;
         if (this._nameLabel) {
@@ -210,13 +182,20 @@ export class AiQuotaProviderRow {
         }
     }
 
+    get detailText() {
+        return this._detailText;
+    }
 
     _syncDetail() {
-        if (!this._detailLabel || !this._state) return;
-        const windows = Array.isArray(this._state.windows) ? this._state.windows : [];
+        const state = this._state;
+        if (!state) {
+            this._detailText = '';
+            return;
+        }
+        const windows = Array.isArray(state.windows) ? state.windows : [];
 
-        if (!this._state.connected) {
-            this._detailLabel.text = this._state.detailText || 'Offline';
+        if (!state.connected) {
+            this._detailText = state.detailText || 'Offline';
             return;
         }
 
@@ -227,29 +206,30 @@ export class AiQuotaProviderRow {
                 if (w5h.resetText && w5h.resetText !== 'now') {
                     txt += ` · ↻ resets in ${w5h.resetText}`;
                 }
-                this._detailLabel.text = txt;
-            } else if (this._state.source === 'local-installed') {
-                this._detailLabel.text = this._state.detailText;
+                this._detailText = txt;
+            } else if (state.source === 'local-installed') {
+                this._detailText = state.detailText || '';
             } else {
-                // No 5h window for this provider: show the weekly detail rather
-                // than a 5h string that does not exist.
-                this._detailLabel.text = this._state.altDetailText || this._state.detailText || '';
+                // No 5h window for this provider: describe the window it has
+                // instead of inventing a 5h number.
+                this._detailText = state.altDetailText || state.detailText || '';
             }
+            return;
+        }
+
+        const wWk = findWeeklyWindow(windows);
+        const wArgon = windows.find(w => w.window === 'Argon 7d');
+        if (wWk) {
+            let txt = `${wWk.remainingPercent}% left (${wWk.usedPercent}% used)`;
+            if (wArgon && wArgon !== wWk) {
+                txt += ` · Argon: ${wArgon.remainingPercent}%`;
+            }
+            if (wWk.resetText && wWk.resetText !== 'now') {
+                txt += ` · ↻ resets in ${wWk.resetText}`;
+            }
+            this._detailText = txt;
         } else {
-            const wWk = windows.find(w => w.window === '7d' || w.window === 'Weekly' || w.window === '30d');
-            const wArgon = windows.find(w => w.window === 'Argon 7d');
-            if (wWk) {
-                let txt = `${wWk.remainingPercent}% left (${wWk.usedPercent}% used)`;
-                if (wArgon && wArgon !== wWk) {
-                    txt += ` · Argon: ${wArgon.remainingPercent}%`;
-                }
-                if (wWk.resetText && wWk.resetText !== 'now') {
-                    txt += ` · ↻ resets in ${wWk.resetText}`;
-                }
-                this._detailLabel.text = txt;
-            } else {
-                this._detailLabel.text = this._state.altDetailText || this._state.detailText || '';
-            }
+            this._detailText = state.altDetailText || state.detailText || '';
         }
     }
 
@@ -264,9 +244,10 @@ export class AiQuotaProviderRow {
                 this.setLabel(this._baseLabel || 'Claude');
             }
         }
+
         const windows = Array.isArray(providerState.windows) ? providerState.windows : [];
         const w5h = windows.find(w => w.window === '5h');
-        const wWeekly = windows.find(w => w.window === '7d' || w.window === 'Weekly' || w.window === '30d');
+        const wWeekly = findWeeklyWindow(windows);
 
         // A provider that only reports one window (Claude shared is weekly-only)
         // must not inherit the other window's percentage. Show "--%" instead of
@@ -278,20 +259,15 @@ export class AiQuotaProviderRow {
             ? providerState.has7d
             : Boolean(wWeekly);
 
-        if (this._btn5h) {
-            this._btn5h.label = '5h';
-        }
+        this._weeklyLabel = (wWeekly && wWeekly.window === '30d') ? '30d' : '7d';
 
-        if (this._btnWeekly) {
-            this._btnWeekly.label = (wWeekly && wWeekly.window === '30d') ? '30d' : '7d';
+        if (this._line5h) {
+            this._line5h.label = formatQuotaLine('5h', has5h ? w5h : null, providerState.connected);
         }
-
-        for (const [index, window] of [w5h, wWeekly].entries()) {
-            const value = providerState.connected && window && Number.isFinite(window.remainingPercent)
-                ? Math.max(0, Math.min(100, window.remainingPercent)) : 0;
-            if (this._quotaBars?.[index])
-                this._quotaBars[index].style = `width: 8px; height: ${Math.round(34 * value / 100)}px; border-radius: 4px;`;
+        if (this._lineWeekly) {
+            this._lineWeekly.label = formatQuotaLine(this._weeklyLabel, has7d ? wWeekly : null, providerState.connected);
         }
+        this._syncVisuals();
         this._syncDetail();
     }
 
@@ -303,9 +279,8 @@ export class AiQuotaProviderRow {
         this._headerBox = null;
         this._icon = null;
         this._nameLabel = null;
-        this._btn5h = null;
-        this._btnWeekly = null;
-        this._detailLabel = null;
+        this._line5h = null;
+        this._lineWeekly = null;
     }
 }
 
@@ -360,7 +335,7 @@ export class AiQuotaSection {
         this._selectedProviderId = 'antigravity';
         this._userSelected = false;
 
-        // Top Section Bar: [AI Quota Title] + [Selected Window Summary] + [Refresh]
+        // Top section bar: title and refresh.
         this._topBar = new St.BoxLayout({
             vertical: false,
             style: 'spacing: 6px;',
@@ -377,15 +352,6 @@ export class AiQuotaSection {
         });
         this._topBar.add_child(this._titleLabel);
 
-        this._summaryLabel = new St.Label({
-            text: '',
-            style: 'font-size: 10px; font-weight: 600;',
-            style_class: 'linux-island__timer-cycle',
-            x_align: Clutter.ActorAlign.END,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._topBar.add_child(this._summaryLabel);
-
         this._refreshBtn = new St.Button({
             label: '↻',
             style: 'font-size: 11px; font-weight: bold; padding: 0 3px;',
@@ -398,12 +364,12 @@ export class AiQuotaSection {
         this._topBar.add_child(this._refreshBtn);
         this.actor.add_child(this._topBar);
 
-        // Middle Equalizer Chart Card (3 vertical provider bar columns side-by-side)
+        // Three borderless provider columns; numbers are visible immediately.
         this._chartCard = new St.BoxLayout({
             vertical: false,
-            style: 'spacing: 6px; height: 74px;',
-            style_class: 'linux-island__quota-card',
+            style: 'spacing: 6px;',
             x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
         this._antigravityRow = new AiQuotaProviderRow({
@@ -434,11 +400,10 @@ export class AiQuotaSection {
         this._syncSelection();
         this.actor.add_child(this._chartCard);
 
-        // Bottom Rolling Window Card
+        // Bottom reset detail; no card surface.
         this._windowCard = new St.BoxLayout({
             vertical: true,
             style: 'spacing: 3px;',
-            style_class: 'linux-island__quota-window-card',
             x_expand: true,
         });
         const winRow = new St.BoxLayout({vertical: false, style: 'spacing: 6px;', x_expand: true});
@@ -451,29 +416,9 @@ export class AiQuotaSection {
         if (this._windowDetailLabel.clutter_text?.set_ellipsize) {
             this._windowDetailLabel.clutter_text.set_ellipsize(3);
         }
-        this._windowPctLabel = new St.Label({
-            text: '--%',
-            style: 'font-size: 10px; font-weight: bold;',
-            style_class: 'linux-island__metric-value',
-            x_align: Clutter.ActorAlign.END,
-        });
         winRow.add_child(this._windowDetailLabel);
-        winRow.add_child(this._windowPctLabel);
         this._windowCard.add_child(winRow);
 
-        this._windowTrack = new St.BoxLayout({
-            vertical: false,
-            style: 'height: 4px;',
-            style_class: 'linux-island__metric-track',
-            x_expand: true,
-        });
-        this._windowFill = new St.Widget({
-            style: 'height: 4px; width: 0px;',
-            style_class: 'linux-island__metric-fill',
-            x_align: Clutter.ActorAlign.START,
-        });
-        this._windowTrack.add_child(this._windowFill);
-        this._windowCard.add_child(this._windowTrack);
         this.actor.add_child(this._windowCard);
 
         if (typeof this.actor.connect === 'function') {
@@ -504,30 +449,11 @@ export class AiQuotaSection {
             claude: this._claudeRow,
         };
         const chosen = rows[this._selectedProviderId] || this._antigravityRow;
-        const pct = (() => {
-            const wins = Array.isArray(chosen?._state?.windows) ? chosen._state.windows : [];
-            const match = chosen?._activeMode === 'weekly'
-                ? wins.find(w => w.window === '7d' || w.window === 'Weekly' || w.window === '30d')
-                : wins.find(w => w.window === '5h');
-            return chosen?._state?.connected && match && Number.isFinite(match.remainingPercent)
-                ? Math.max(0, Math.min(100, match.remainingPercent)) : 0;
-        })();
-        if (this._summaryLabel && chosen?._state?.connected) {
-            this._summaryLabel.text = `${chosen._label} · ${pct}% left`;
-        } else if (this._summaryLabel) {
-            this._summaryLabel.text = '';
-        }
         if (this._windowDetailLabel) {
-            const detail = chosen?._detailLabel?.text || 'No active quota window';
+            const detail = chosen?.detailText || 'No active quota window';
             this._windowDetailLabel.text = chosen?._state?.connected
                 ? detail
                 : `${chosen?._label || 'AI'} · ${detail}`;
-        }
-        if (this._windowPctLabel) {
-            this._windowPctLabel.text = chosen?._state?.connected ? `${pct}% left` : '--%';
-        }
-        if (this._windowFill && this._trackW > 0) {
-            this._windowFill.style = `height: 4px; width: ${Math.round(this._trackW * pct / 100)}px;`;
         }
     }
 
@@ -569,8 +495,7 @@ export class AiQuotaSection {
         if (!this.actor || w <= 0) return;
         this.actor.style = `width: ${w}px; spacing: 5px;`;
         this.actor.width = w;
-        this._trackW = Math.max(40, w - 16);
-        const colW = Math.max(40, Math.floor((w - 28) / 3));
+        const colW = Math.max(40, Math.floor((w - 12) / 3));
         this._antigravityRow?.setWidth(colW);
         this._codexRow?.setWidth(colW);
         this._claudeRow?.setWidth(colW);

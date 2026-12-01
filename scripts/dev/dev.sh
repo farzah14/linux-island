@@ -91,7 +91,7 @@ cmd_doctor() {
     echo "${XDG_SESSION_TYPE:-unknown} / ${XDG_CURRENT_DESKTOP:-unknown}"
 
     printf '%-22s ' "gnome-shell"
-    local host_version host_major audited
+    local host_version="" host_major audited
     if command -v gnome-shell >/dev/null; then
         host_version="$(gnome-shell --version 2>/dev/null | awk '{print $NF}')"
         echo "${host_version:-version unreadable}"

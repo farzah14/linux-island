@@ -35,13 +35,14 @@ def require(condition, message):
         fail(message)
 
 
-def check_layout(prefix: Path):
+def check_layout(prefix: Path, tmp: Path):
     expected = [
         'bin/linux-island-launch',
         'bin/linux-island-settings',
         'libexec/linux-island-core',
         'libexec/linux-island-ui',
         'share/gnome-shell/extensions/linux-island@local/metadata.json',
+        'share/gnome-shell/extensions/linux-island@local/lib/ai_quota_probe.py',
         'share/gnome-shell/extensions/linux-island@local/icons/ui/media-symbolic.svg',
         'share/gnome-shell/extensions/linux-island@local/icons/ui/system-symbolic.svg',
         'share/applications/linux-island.desktop',
@@ -62,6 +63,16 @@ def check_layout(prefix: Path):
     for rel in ('bin/linux-island-launch', 'bin/linux-island-settings',
                 'libexec/linux-island-core', 'libexec/linux-island-ui'):
         require((prefix / rel).stat().st_mode & 0o111, f'not executable: {rel}')
+
+    # The GNOME collector resolves the helper relative to aiQuota.js, so an
+    # installed extension without it silently loses quota probing.
+    helper = prefix / 'share/gnome-shell/extensions/linux-island@local/lib/ai_quota_probe.py'
+    helper_text = helper.read_text()
+    require('--configure-antigravity' in helper_text,
+            'installed probe helper lacks the setup command')
+    probe_check = run([sys.executable, str(helper), '--help'], cwd=str(tmp))
+    require(probe_check.returncode == 0,
+            f'installed probe helper is not runnable:\n{probe_check.stderr}')
 
     metadata = json.loads(
         (prefix / 'share/gnome-shell/extensions/linux-island@local/metadata.json').read_text())
@@ -150,7 +161,7 @@ def main():
         require(result.returncode == 0, f'cmake --install failed:\n{result.stdout}{result.stderr}')
         smoke_res = run([str(prefix / 'libexec/linux-island-ui'), '--smoke-test'], cwd=str(tmp))
         require(smoke_res.returncode == 0, f'staged linux-island-ui smoke check failed:\n{smoke_res.stderr}')
-        check_layout(prefix)
+        check_layout(prefix, tmp)
         check_desktop_files()
         check_appstream()
         check_packages(build_dir, tmp)

@@ -27,6 +27,7 @@ public:
 
     static QVariantMap buildSnapshotFromRawJson(const QByteArray &rawJson, qint64 nowMs);
     static QString formatResetCountdown(qint64 resetsAtMs, qint64 nowMs);
+    static QByteArray probeHelperSource();
 
     Q_INVOKABLE void refresh();
 
@@ -50,4 +51,5 @@ private:
     QVariantMap m_claude;
     QByteArray m_lastRawJson;
     qint64 m_lastAgySavedAt = 0;
+    qint64 m_lastAgyFetchedAt = 0;
 };

@@ -10,7 +10,7 @@ assert '46' in metadata['shell-version']
 required_files = [
     'CMakeLists.txt', 'CMakePresets.json', 'core/CMakeLists.txt',
     'core/app/main.cpp', 'extension/extension.js', 'extension/ui/capsule.js',
-    'tests/extension/manual-smoke.md', 'docs/compatibility.md',
+    'tests/extension/manual-smoke.md', 'README.md',
 ]
 for path in required_files:
     assert (root / path).is_file(), f'Missing {path}'
